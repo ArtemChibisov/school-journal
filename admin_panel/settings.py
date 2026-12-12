@@ -3,6 +3,10 @@ from pathlib import Path
 import importlib
 from urllib.parse import parse_qs, unquote, urlparse
 
+from django.core.exceptions import ImproperlyConfigured
+
+from admin_panel.env_checks import telegram_webhook_config_problem
+
 
 def load_dotenv(path: Path) -> None:
     if not path.exists():
@@ -208,6 +212,16 @@ EMAIL_SEND_PAUSE_SECONDS = float(env_text("SMTP_SEND_PAUSE", "2") or 2)
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_BOT_USERNAME = os.getenv("TELEGRAM_BOT_USERNAME", "")
+# Telegram sends this back in the X-Telegram-Bot-Api-Secret-Token header of every webhook call;
+# `manage.py set_telegram_webhook` registers TELEGRAM_WEBHOOK_URL with it.
+TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+TELEGRAM_WEBHOOK_URL = os.getenv("TELEGRAM_WEBHOOK_URL", "").strip()
+
+_telegram_problem = telegram_webhook_config_problem(
+    debug=DEBUG, bot_token=TELEGRAM_BOT_TOKEN, secret=TELEGRAM_WEBHOOK_SECRET
+)
+if _telegram_problem:
+    raise ImproperlyConfigured(_telegram_problem)
 ADMIN_LOG_CHAT_ID = os.getenv("ADMIN_LOG_CHAT_ID", "")
 
 LOG_FILE = Path(os.getenv("APP_LOG_FILE", BASE_DIR / "logs" / "app.log"))

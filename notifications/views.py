@@ -1,4 +1,5 @@
 import csv
+import hmac
 import json
 import re
 from django.conf import settings
@@ -249,10 +250,39 @@ def _handle_teacher_confirmation(contact: TeacherContact, text: str) -> str:
         )
     return "repeat" if not created else "confirmed"
 
+REGISTRATION_LINK_REQUIRED_TEXT = (
+    "Чтобы привязать Telegram, откройте бота по персональной ссылке, "
+    "которую прислал администратор."
+)
+
+
+def _is_from_telegram(request: HttpRequest) -> bool:
+    """True only when the call carries the secret registered with setWebhook.
+
+    Without a configured secret nothing is accepted: an unauthenticated webhook would let anyone
+    post updates as any chat.
+    """
+
+    expected = getattr(settings, "TELEGRAM_WEBHOOK_SECRET", "")
+    received = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    return bool(expected) and hmac.compare_digest(received.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _reply_registration_link_required(chat_id) -> JsonResponse:
+    try:
+        send_telegram(str(chat_id), REGISTRATION_LINK_REQUIRED_TEXT)
+    except TelegramSendError:
+        pass
+    return JsonResponse({"ok": True, "status": "registration_link_required"})
+
+
 @csrf_exempt
 def telegram_webhook(request: HttpRequest) -> JsonResponse:
     if request.method != "POST":
         return JsonResponse({"ok": False, "error": "POST required"}, status=405)
+
+    if not _is_from_telegram(request):
+        return JsonResponse({"ok": False, "error": "forbidden"}, status=403)
 
     try:
         payload = json.loads(request.body.decode("utf-8"))
@@ -271,14 +301,7 @@ def telegram_webhook(request: HttpRequest) -> JsonResponse:
         # Supported format from deep-link: /start register_<token>
         parts = text.split(maxsplit=1)
         if len(parts) < 2 or not parts[1].startswith("register_"):
-            try:
-                send_telegram(
-                    str(chat_id),
-                    "Введите имя и фамилию как в системе (пример: Иван Иванов), чтобы привязать Telegram.",
-                )
-            except TelegramSendError:
-                pass
-            return JsonResponse({"ok": True, "status": "awaiting_name"})
+            return _reply_registration_link_required(chat_id)
         token = parts[1].replace("register_", "", 1).strip()
         if not token:
             return JsonResponse({"ok": True, "status": "ignored"})
@@ -306,42 +329,11 @@ def telegram_webhook(request: HttpRequest) -> JsonResponse:
 
     contact = TeacherContact.objects.filter(chat_id=str(chat_id)).first()
     if not contact:
-        typed_name = " ".join(text.split())
-        if not typed_name:
+        # An unknown chat is never bound by what it types: a name proves nothing, so the only way
+        # in is the personal register_<token> link.
+        if not text:
             return JsonResponse({"ok": True, "status": "ignored"})
-
-        candidate = TeacherContact.objects.filter(name__iexact=typed_name).first()
-        if not candidate:
-            try:
-                send_telegram(
-                    str(chat_id),
-                    "Учитель с таким именем не найден. Обратитесь к администратору.",
-                )
-            except TelegramSendError:
-                pass
-            return JsonResponse({"ok": True, "status": "teacher_not_found"})
-
-        if candidate.chat_id and candidate.chat_id != str(chat_id):
-            try:
-                send_telegram(
-                    str(chat_id),
-                    "Этот учитель уже привязан к другому чату. Обратитесь к администратору.",
-                )
-            except TelegramSendError:
-                pass
-            return JsonResponse({"ok": True, "status": "already_linked"})
-
-        candidate.chat_id = str(chat_id)
-        candidate.is_active = True
-        candidate.last_seen_at = timezone.now()
-        candidate.registration_token = None
-        candidate.save(update_fields=["chat_id", "is_active", "last_seen_at", "registration_token"])
-        try:
-            send_telegram(candidate.chat_id, f"Регистрация успешна. Контакт привязан: {candidate.name}.")
-        except TelegramSendError:
-            pass
-        return JsonResponse({"ok": True, "status": "registered_by_name", "teacher": candidate.name})
-
+        return _reply_registration_link_required(chat_id)
 
     contact.last_seen_at = timezone.now()
     contact.save(update_fields=["last_seen_at"])

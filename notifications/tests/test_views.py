@@ -1,15 +1,20 @@
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from jobs.models import JobLog, JobRun
 from notifications.models import TeacherContact
 
 
+WEBHOOK_SECRET = "test-webhook-secret"
+
+
+@override_settings(TELEGRAM_WEBHOOK_SECRET=WEBHOOK_SECRET)
 class TelegramWebhookTests(TestCase):
     def setUp(self):
         self.url = reverse("telegram_webhook")
+        self.client = Client(headers={"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET})
 
     @patch("notifications.views.send_telegram")
     def test_start_register_binds_contact_and_invalidates_token(self, send_telegram_mock):
