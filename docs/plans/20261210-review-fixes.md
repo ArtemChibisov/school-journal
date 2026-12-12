@@ -2,10 +2,13 @@
 
 ## Overview
 - A multi-agent review of `main` at `936d5d7` (revmux, `comprehensive` profile: three Claude agents and one
-  Codex agent, every finding re-checked by a verify stage) found one security hole in production, five
+  Codex agent, every finding re-checked by a verify stage) found one security hole, five
   places where a parent letter can reach the wrong family, every class or the same family twice, and a
   set of reliability, CI and configuration problems.
-- This plan fixes them in order of harm: the CI gate first (every push to `main` deploys), then security,
+- Status (2026-12-13): a portfolio project with no remote deployment. The `Deploy` workflow is disabled
+  on GitHub (it never had a server configured); CI runs the full suite on every push and pull request.
+  Steps below that mention production describe what a future deployment needs, not actions to take now.
+- This plan fixes them in order of harm: the CI gate first (the only check before code lands on `main`), then security,
   then wrong or duplicate letters, then background jobs and the Google integration, then configuration
   and dead code. What is deliberately left is listed at the end.
 - Background jobs move from daemon threads inside gunicorn to Celery workers with a Redis broker. A
@@ -19,9 +22,9 @@
   against the code; its corrections are folded in.
 
 ## Context (from discovery)
-- Django 5, Python 3.12; Postgres in production, SQLite in CI (`.github/workflows/ci.yml`); tests run with
-  `python manage.py test`; settings in `admin_panel/settings.py`; deploy on every push to `main` via
-  `.github/workflows/deploy.yml` and `docker-compose.server.yml` (`web`, `db`, `scheduler` running
+- Django 5, Python 3.12; Postgres in the compose files, SQLite and Postgres in CI (`.github/workflows/ci.yml`); tests run with
+  `python manage.py test`; settings in `admin_panel/settings.py`; a disabled `.github/workflows/deploy.yml`
+  would deploy with `docker-compose.server.yml` (`web`, `db`, `scheduler` running
   `run_descriptor_criteria_scheduler` with `DJANGO_RUN_STARTUP_TASKS: "0"`); `docker-compose.prod.yml`
   adds a Caddy `proxy`.
 - Background work: `threading.Thread(daemon=True)` in `pipeline/parent_reports.py:441`,
@@ -88,8 +91,8 @@
 - keep plan in sync with actual work done
 
 ## Solution Overview
-- **CI first**: the deploy gate runs the whole suite (and a Postgres job) before anything else changes,
-  because every merge to `main` goes to production.
+- **CI first**: CI runs the whole suite on SQLite and Postgres before anything else changes, because
+  `main` is what the portfolio shows and what a future deployment would ship.
 - **Telegram**: authenticate the webhook with Telegram's `secret_token` (header
   `X-Telegram-Bot-Api-Secret-Token`, constant-time compare) and bind a chat only through the per-teacher
   `register_<token>` deep link. A management command registers the webhook with the secret.
@@ -142,8 +145,8 @@
 ## What Goes Where
 - **Implementation Steps** (`[ ]` checkboxes): code, tests, compose and CI files, documentation in this
   repository
-- **Post-Completion** (no checkboxes): production secrets, re-registering the Telegram webhook, first
-  deploy of Redis and the worker, cleanup of orphaned runs in production, manual checks on real data
+- **Post-Completion** (no checkboxes): what a future deployment needs (secrets, webhook registration,
+  Redis and the worker, cleanup of orphaned runs) and manual checks with realistic data
 
 ## Implementation Steps
 
@@ -217,7 +220,7 @@
       `select_for_update`, look for a send run `PENDING`/`RUNNING` younger than
       `PARENT_SEND_ACTIVE_TIMEOUT_MINUTES`, raise a dedicated error if one exists, else create the run
 - [ ] an older active send run counts as orphaned: mark it `FAILED` "abandoned" in the same transaction
-      (today's thread runs never leave `PENDING`, so production has such runs)
+      (today's thread runs never leave `PENDING`, so any existing database can have such runs)
 - [ ] show the refusal in the view with a link to the active run; a test-address send is refused too
       while a real mailing runs, on purpose
 - [ ] write tests for refusal, for an orphaned run being failed and not blocking, and for a send allowed
@@ -477,23 +480,26 @@
 ## Post-Completion
 *Items requiring manual intervention or external systems - no checkboxes, informational only*
 
-**Before deploying Task 1:**
+No server is deployed today. The deployment items below are for when one is; until then the manual
+verification runs on a local `docker compose` setup.
+
+**When deploying Task 1 (future):**
 - generate `TELEGRAM_WEBHOOK_SECRET`, put it and `TELEGRAM_WEBHOOK_URL` in the production `.env`; deploy;
   run `python manage.py set_telegram_webhook` in the `web` container right away (updates get 403 until
   then; Telegram retries them)
 - check the bound teacher chats for any bound by typed name that look wrong; unbind them
 
-**Deploy of Task 3:**
-- look at production for parent-report runs stuck in `PENDING`/`RUNNING` from the thread era; Task 3
+**When deploying Task 3 (future):**
+- look at the database for parent-report runs stuck in `PENDING`/`RUNNING` from the thread era; Task 3
   fails ones older than the timeout on the next send, but check none is actually running
 
-**Deploy of Tasks 8-11:**
-- every push to `main` deploys, so merge when no mailing is running; a merge during a mailing interrupts
-  it (worker `stop_grace_period` 2 minutes)
+**When deploying Tasks 8-11 (future):**
+- if the `Deploy` workflow is enabled again, every push to `main` deploys: merge when no mailing is
+  running; a deploy during a mailing interrupts it (worker `stop_grace_period` 2 minutes)
 - confirm `redis` and `worker` containers are healthy and a test check run finishes
 - watch the first real mailing in the logs and on the run page
 
-**Manual verification:**
+**Manual verification (local `docker compose`):**
 - parent reports: a test-address send, a "send selected", a parallel + class mismatch
 - Google: revoke the token in the Google account and confirm the screens say "Reconnect Google"
 - register generation: one class end to end on a test school year
