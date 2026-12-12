@@ -39,7 +39,7 @@ class BuildCriteriaJobTests(TestCase):
             workbook_path = Path(tmpdir) / "criteria.xlsx"
             _build_workbook(workbook_path)
 
-            ClassSheetLink.objects.create(
+            link = ClassSheetLink.objects.create(
                 class_code="4A",
                 subject_name="Math",
                 teacher_name="Teacher A",
@@ -55,7 +55,7 @@ class BuildCriteriaJobTests(TestCase):
             with (
                 patch("pipeline.job_runner.run_download_descriptors_step",
                       return_value={"downloads_total":1,"downloads_success":1,"downloads_failed":0,
-                                    "files":[{"link_id":1,"status":"success","path":str(workbook_path),"size_bytes":123}]}),
+                                    "files":[{"link_id":link.id,"status":"success","path":str(workbook_path),"size_bytes":123}]}),
                 patch("pipeline.job_runner.evaluate_criterion_text_with_ai", side_effect=_fake_ai),
             ):
                 job = run_build_criteria_job(class_code="4A")
@@ -82,7 +82,7 @@ class BuildCriteriaJobTests(TestCase):
             workbook_path = Path(tmpdir) / "criteria.xlsx"
             _build_workbook(workbook_path)
 
-            ClassSheetLink.objects.create(
+            link = ClassSheetLink.objects.create(
                 class_code="4A",
                 subject_name="Math",
                 teacher_name="Teacher A",
@@ -93,7 +93,7 @@ class BuildCriteriaJobTests(TestCase):
             with (
                 patch("pipeline.job_runner.run_download_descriptors_step",
                       return_value={"downloads_total":1,"downloads_success":1,
-                                    "downloads_failed":0,"files":[{"link_id":1,"status":"success",
+                                    "downloads_failed":0,"files":[{"link_id":link.id,"status":"success",
                                                                    "path":str(workbook_path),"size_bytes":123}]}),
                 patch("pipeline.job_runner.evaluate_criterion_text_with_ai", return_value={"verdict":"valid","why":"ok","fix":"-","variants":["AI"]}),
             ):
@@ -106,7 +106,7 @@ class BuildCriteriaJobTests(TestCase):
             workbook_path = Path(tmpdir) / "criteria.xlsx"
             _build_workbook(workbook_path)
 
-            ClassSheetLink.objects.create(
+            link = ClassSheetLink.objects.create(
                 class_code="4A",
                 subject_name="Math",
                 teacher_name="Teacher A",
@@ -121,7 +121,7 @@ class BuildCriteriaJobTests(TestCase):
                         "downloads_total": 1,
                         "downloads_success": 1,
                         "downloads_failed": 0,
-                        "files": [{"link_id": 1, "status": "success", "path": str(workbook_path), "size_bytes": 123}],
+                        "files": [{"link_id": link.id, "status": "success", "path": str(workbook_path), "size_bytes": 123}],
                     },
             ), patch("pipeline.job_runner.evaluate_criterion_text_with_ai", return_value={"verdict":"valid","why":"ok","fix":"-","variants":["AI"]}) as ai_mock:
                 job = run_build_criteria_job(class_code="4A")
@@ -149,7 +149,7 @@ class BuildCriteriaJobTests(TestCase):
             workbook_path = Path(tmpdir) / "criteria.xlsx"
             _build_workbook(workbook_path)
 
-            ClassSheetLink.objects.create(
+            link = ClassSheetLink.objects.create(
                 class_code="4A",
                 subject_name="Math",
                 teacher_name="Teacher A",
@@ -164,7 +164,7 @@ class BuildCriteriaJobTests(TestCase):
                         "downloads_total": 1,
                         "downloads_success": 1,
                         "downloads_failed": 0,
-                        "files": [{"link_id": 1, "status": "success", "path": str(workbook_path), "size_bytes": 123}],
+                        "files": [{"link_id": link.id, "status": "success", "path": str(workbook_path), "size_bytes": 123}],
                     },
             ), patch("pipeline.job_runner.evaluate_criterion_text_with_ai", return_value={"verdict":"valid","why":"ok","fix":"-","variants":["AI"]}) as ai_mock:
                 run_build_criteria_job(class_code="4A")
