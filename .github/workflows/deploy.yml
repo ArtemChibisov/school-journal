@@ -16,6 +16,24 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [sqlite, postgres]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: school_journal
+          POSTGRES_USER: school_journal
+          POSTGRES_PASSWORD: ci-postgres-not-real
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U school_journal"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       DJANGO_SECRET_KEY: ci-secret-not-real
       DJANGO_DEBUG: "False"
@@ -25,6 +43,11 @@ jobs:
       TELEGRAM_BOT_TOKEN: ""
       OPENAI_API_KEY: ""
       GOOGLE_ACCESS_MODE: public_link
+      # Empty POSTGRES_HOST means SQLite (admin_panel/settings.py).
+      POSTGRES_HOST: ${{ matrix.database == 'postgres' && 'localhost' || '' }}
+      POSTGRES_DB: school_journal
+      POSTGRES_USER: school_journal
+      POSTGRES_PASSWORD: ci-postgres-not-real
 
     steps:
       - name: Check out repository
@@ -76,8 +99,8 @@ jobs:
       - name: Django system check
         run: python manage.py check
 
-      - name: Django tests
-        run: python manage.py test journal_links jobs pipeline validation notifications school_years
+      - name: Django tests (${{ matrix.database }})
+        run: python manage.py test --noinput
 
   deploy:
     runs-on: ubuntu-latest

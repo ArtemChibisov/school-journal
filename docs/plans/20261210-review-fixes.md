@@ -151,12 +151,19 @@
 
 **Files:**
 - Modify: `.github/workflows/ci.yml` (line 75), `.github/workflows/deploy.yml` (line 80)
+- Modify: `pipeline/tests/test_job_runner.py`
 
-- [ ] replace the app list with `python manage.py test` so `google_integration`, `admin_panel` and
+- [x] replace the app list with `python manage.py test` so `google_integration`, `admin_panel` and
       `webapp` tests run before every deploy
-- [ ] add a CI job with a Postgres service (`POSTGRES_HOST` set) running the same suite
-- [ ] run the full suite locally and fix any test that broke while it was not run
-- [ ] run tests - must pass before next task
+- [x] add a CI job with a Postgres service (`POSTGRES_HOST` set) running the same suite: a
+      `database: [sqlite, postgres]` matrix in both `ci.yml` and the deploy gate in `deploy.yml`
+- [x] run the full suite locally and fix any test that broke while it was not run: on Linux the three
+      apps that were left out pass; on Postgres three `BuildCriteriaJobTests` failed because the download
+      mock hardcoded `link_id: 1` (Postgres sequences are not reset when a test rolls back), fixed to use
+      the created link's id
+- [x] run tests - must pass before next task: 970 tests OK on SQLite and on Postgres 17 (Linux, WSL)
+- ⚠️ on Windows 23 tests error with `PermissionError: WinError 32` (openpyxl keeps the temp workbook
+  open while `TemporaryDirectory` deletes it); CI runs on Linux, so not addressed here
 
 ### Task 1: Authenticate the Telegram webhook and stop binding teachers by typed name
 
