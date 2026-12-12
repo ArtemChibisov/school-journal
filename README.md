@@ -1,5 +1,7 @@
 # School Journal
 
+[![CI](https://github.com/ArtemChibisov/school-journal/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ArtemChibisov/school-journal/actions/workflows/ci.yml)
+
 ## Env
 
 Проект работает только через переменные окружения. Для локального запуска:
