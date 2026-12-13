@@ -260,7 +260,7 @@ def ai_criteria_report_target(request):
 def parent_reports(request):
     """Check first, send second. The last step is the one that leaves the school."""
 
-    from pipeline.parent_reports import JOB_TYPE_CHECK, JOB_TYPE_SEND, enqueue
+    from pipeline.parent_reports import JOB_TYPE_CHECK, JOB_TYPE_SEND, EmptySelection, enqueue
 
     if request.method == "POST":
         if not request.user.has_perm("jobs.run_full_pipeline"):
@@ -272,24 +272,30 @@ def parent_reports(request):
         if form.is_valid():
             sending = picking or "send" in request.POST
             students = form.cleaned_data.get("students") if picking else []
-            job_run = enqueue(
-                JOB_TYPE_SEND if sending else JOB_TYPE_CHECK,
-                module=form.cleaned_data["module"],
-                class_codes=form.cleaned_data.get("class_codes") or None,
-                parallels=form.cleaned_data.get("parallels") or None,
-                resend=bool(form.cleaned_data.get("resend")),
-                test_address=form.cleaned_data.get("test_address") or "",
-                students=students,
-                initiated_by=request.user if request.user.is_authenticated else None,
-            )
-            if picking:
-                notice = f"Рассылка отмеченным запущена: учеников — {len(students)}."
-            elif sending:
-                notice = "Рассылка запущена."
+            try:
+                job_run = enqueue(
+                    JOB_TYPE_SEND if sending else JOB_TYPE_CHECK,
+                    module=form.cleaned_data["module"],
+                    class_codes=form.cleaned_data.get("class_codes") or None,
+                    parallels=form.cleaned_data.get("parallels") or None,
+                    resend=bool(form.cleaned_data.get("resend")),
+                    test_address=form.cleaned_data.get("test_address") or "",
+                    students=students,
+                    initiated_by=request.user if request.user.is_authenticated else None,
+                )
+            except EmptySelection:
+                form.add_error(
+                    None, "Под отмеченные параллели и классы не подходит ни один класс — ничего не запущено."
+                )
             else:
-                notice = "Проверка запущена — ничего не отправлено."
-            messages.success(request, notice)
-            return redirect(f"{reverse('pipeline:parent_reports')}?run_id={job_run.id}")
+                if picking:
+                    notice = f"Рассылка отмеченным запущена: учеников — {len(students)}."
+                elif sending:
+                    notice = "Рассылка запущена."
+                else:
+                    notice = "Проверка запущена — ничего не отправлено."
+                messages.success(request, notice)
+                return redirect(f"{reverse('pipeline:parent_reports')}?run_id={job_run.id}")
     else:
         form = ParentReportsForm()
 

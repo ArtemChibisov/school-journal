@@ -200,16 +200,16 @@
 - Modify: `pipeline/forms.py` (`ParentReportsForm`)
 - Modify: `pipeline/tests/`
 
-- [ ] write failing test: parallel 4 + a class of parallel 5 enqueues a run whose class list is empty and the
+- [x] write failing test: parallel 4 + a class of parallel 5 enqueues a run whose class list is empty and the
       runner sends to every class (`params.get("class_codes") or None`, `pipeline/parent_reports.py:463`)
-- [ ] make `class_codes_for` distinguish "nothing chosen" (`None`) from "chosen, nothing matched" (`[]`)
+- [x] make `class_codes_for` distinguish "nothing chosen" (`None`) from "chosen, nothing matched" (`[]`)
       and pass `class_codes` through to the runner unchanged
-- [ ] make `enqueue` raise and the form show "the selection matches no class" when an explicit
+- [x] make `enqueue` raise and the form show "the selection matches no class" when an explicit
       selection resolves to nothing
-- [ ] store `selected_class_codes` and `parallels` (raw form input) in `params_json` next to the resolved
+- [x] store `selected_class_codes` and `parallels` (raw form input) in `params_json` next to the resolved
       `class_codes`, for Task 5
-- [ ] write tests for the form error, for `None` still meaning all classes, and for the stored selection
-- [ ] run tests - must pass before next task
+- [x] write tests for the form error, for `None` still meaning all classes, and for the stored selection
+- [x] run tests - must pass before next task
 
 ### Task 3: One parent-report send at a time
 

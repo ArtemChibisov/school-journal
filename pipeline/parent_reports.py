@@ -48,10 +48,18 @@ JOB_TYPE_CHECK = "parent_reports_check"
 JOB_TYPE_SEND = "parent_reports_send"
 
 
+class EmptySelection(ValueError):
+    """Parallels or classes were ticked, and together they match no class."""
+
+
 def class_codes_for(
     module: SchoolModule, *, class_codes: list[str] | None, parallels: list[int] | None
 ) -> list[str]:
-    """The classes a run covers. Nothing chosen means all of them."""
+    """The classes a run covers. Nothing chosen means all of them.
+
+    A choice that matches no class raises `EmptySelection` instead of returning `[]`: an empty
+    list must never be read further down as "nothing chosen" and widen the run to the school.
+    """
 
     groups = ClassGroup.objects.filter(school_year=module.school_year, is_active=True)
     if parallels:
@@ -60,6 +68,8 @@ def class_codes_for(
     codes = [group.class_code for group in groups.order_by("grade_number", "class_code")]
     if chosen:
         codes = [code for code in codes if code.casefold() in chosen]
+    if not codes and (chosen or parallels):
+        raise EmptySelection("the selection matches no class")
     return codes
 
 
@@ -418,10 +428,12 @@ def enqueue(job_type: str, **kwargs) -> JobRun:
 
     module = kwargs["module"]
     students = list(kwargs.get("students") or [])
+    selected_class_codes = list(kwargs.get("class_codes") or [])
+    parallels = list(kwargs.get("parallels") or [])
     codes = _codes_for_run(
         module,
-        class_codes=kwargs.get("class_codes"),
-        parallels=kwargs.get("parallels"),
+        class_codes=selected_class_codes,
+        parallels=parallels,
         chosen=_chosen(students),
     )
     job_run = JobRun.objects.create(
@@ -432,6 +444,8 @@ def enqueue(job_type: str, **kwargs) -> JobRun:
             "module_id": module.pk,
             "module": str(module),
             "class_codes": codes,
+            "selected_class_codes": selected_class_codes,
+            "parallels": parallels,
             "resend": kwargs.get("resend", False),
             "test_address": kwargs.get("test_address", ""),
             "students": students,
@@ -448,6 +462,10 @@ def _run_in_thread(job_type: str, job_run_id: str) -> None:
         job_run = JobRun.objects.get(id=job_run_id)
         params = job_run.params_json or {}
         module = SchoolModule.objects.get(pk=params["module_id"])
+        class_codes = params.get("class_codes")
+        if class_codes is not None and not class_codes:
+            # enqueue never stores an empty list; a run that has one is refused, not widened.
+            raise EmptySelection("the run has no classes")
         runner = run_parent_reports_check if job_type == JOB_TYPE_CHECK else run_parent_reports_send
         extra = (
             {}
@@ -460,7 +478,7 @@ def _run_in_thread(job_type: str, job_run_id: str) -> None:
         )
         runner(
             module=module,
-            class_codes=params.get("class_codes") or None,
+            class_codes=class_codes,
             job_run=job_run,
             initiated_by=job_run.initiated_by,
             **extra,
