@@ -114,6 +114,13 @@
       </section>
     {% endif %}
 
+    {% if unconfirmed %}
+      <div class="alert alert-danger">
+        Рассылка прервалась на этих учениках — их письма могли уйти, а могли и нет:
+        {{ unconfirmed|join:", " }}. Проверьте у родителей или отправьте им отдельно.
+      </div>
+    {% endif %}
+
     {% if test_address %}
       <div class="alert alert-warning">
         Это была проверка: все письма ушли на <strong>{{ test_address }}</strong>, родителям — ничего.

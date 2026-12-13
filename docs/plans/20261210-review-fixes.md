@@ -322,22 +322,23 @@
 - Modify: `admin_panel/__init__.py`, `admin_panel/settings.py`
 - Create: `jobs/tasks.py`
 - Modify: `docker-compose.server.yml`, `docker-compose.prod.yml`, `docker-compose.yml`
-- Modify: `.github/workflows/ci.yml` (eager mode env)
+- ~~Modify: `.github/workflows/ci.yml` (eager mode env)~~ not needed: tests call `run_job` directly and patch
+  `delay`, so CI needs neither a broker nor eager mode
 - Create: `jobs/tests/test_tasks.py`
 
-- [ ] write failing tests for `run_job(job_run_id)`: it claims only a `PENDING` run atomically, records
+- [x] write failing tests for `run_job(job_run_id)`: it claims only a `PENDING` run atomically, records
       the worker marker, runs the registered adapter, leaves the runner's final status in place, fails the
       run on an exception, and does nothing for a run that is not `PENDING`
-- [ ] add the Celery app (`task_acks_late`, `worker_prefetch_multiplier=1`, broker visibility timeout,
+- [x] add the Celery app (`task_acks_late`, `worker_prefetch_multiplier=1`, broker visibility timeout,
       eager mode from env and when `DEBUG` without a broker) and the explicit registry
-- [ ] add `queue_job(job_run)`: `transaction.on_commit(lambda: run_job.delay(...))`; on publish failure
+- [x] add `queue_job(job_run)`: `transaction.on_commit(lambda: run_job.delay(...))`; on publish failure
       mark the run `FAILED` "queue unavailable" and log
-- [ ] on `worker_ready`, fail runs still `RUNNING` with this worker's hostname and turn their `PENDING`
+- [x] on `worker_ready`, fail runs still `RUNNING` with this worker's hostname and turn their `PENDING`
       email claims into `ERROR` "interrupted, may or may not have been sent"; show those on the run page
-- [ ] add `redis` and `worker` services as described in Technical Details
-- [ ] write tests for the registry, unknown job types, publish failure, the hostname-scoped sweep (runs
+- [x] add `redis` and `worker` services as described in Technical Details
+- [x] write tests for the registry, unknown job types, publish failure, the hostname-scoped sweep (runs
       without a marker or of another host untouched) and interrupted claims
-- [ ] run tests - must pass before next task
+- [x] run tests - must pass before next task
 
 ### Task 9: Run parent-report check and send through Celery
 

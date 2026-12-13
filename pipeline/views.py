@@ -255,6 +255,32 @@ def ai_criteria_report_target(request):
     )
 
 
+def _unconfirmed_letters(job_run: JobRun | None) -> list[str]:
+    """Students whose letter was in flight when the run stopped: sent or not, nobody knows."""
+
+    from django.db.models import Q
+
+    from jobs.tasks import UNCONFIRMED_PREFIXES
+    from notifications.models import NotificationEvent
+
+    if job_run is None:
+        return []
+    started = Q()
+    for prefix in UNCONFIRMED_PREFIXES:
+        started |= Q(error_message__startswith=prefix)
+    return sorted(
+        set(
+            NotificationEvent.objects.filter(
+                job_run=job_run,
+                channel=NotificationEvent.Channel.EMAIL,
+                status=NotificationEvent.Status.ERROR,
+            )
+            .filter(started)
+            .values_list("teacher_name", flat=True)
+        )
+    )
+
+
 def _parent_reports_initial(job_run: JobRun | None) -> dict:
     """The form values a run was started with; runs from before they were stored keep the module."""
 
@@ -363,6 +389,7 @@ def parent_reports(request):
                 and form.fields["module"].queryset.filter(pk=params.get("module_id")).exists()
             ),
             "mail": mail_status(),
+            "unconfirmed": _unconfirmed_letters(job_run),
         },
     )
 

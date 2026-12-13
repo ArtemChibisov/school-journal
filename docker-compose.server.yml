@@ -43,8 +43,11 @@ services:
       GOOGLE_OAUTH_CLIENT_SECRET_PATH: /app/creds/google/client_secret.json
       GOOGLE_OAUTH_TOKEN_PATH: /app/creds/google/rt.json
       GOOGLE_SERVICE_ACCOUNT_JSON_PATH: /app/creds/service_account.json
+      CELERY_BROKER_URL: redis://redis:6379/0
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     ports:
       - "127.0.0.1:8090:8000"
@@ -59,6 +62,52 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # No published port: only web and worker talk to it, inside the compose network.
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: celery -A admin_panel worker -l info --concurrency=2
+    # A fixed hostname: on start the worker fails the runs it had taken before it stopped, and
+    # finds them by this name (jobs.tasks.fail_interrupted_runs).
+    hostname: worker
+    # Long enough for the letter in flight to finish before the container is killed.
+    stop_grace_period: 2m
+    env_file:
+      - .env.production
+    environment:
+      DJANGO_DEBUG: "False"
+      DJANGO_RUN_STARTUP_TASKS: "0"
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      DJANGO_STATIC_ROOT: /app/staticfiles
+      DJANGO_MEDIA_ROOT: /app/media
+      APP_LOG_FILE: /app/logs/app.log
+      APP_JOB_ERROR_LOG_FILE: /app/logs/jobs_errors.log
+      GOOGLE_OAUTH_CLIENT_SECRET_PATH: /app/creds/google/client_secret.json
+      GOOGLE_OAUTH_TOKEN_PATH: /app/creds/google/rt.json
+      GOOGLE_SERVICE_ACCOUNT_JSON_PATH: /app/creds/service_account.json
+      CELERY_BROKER_URL: redis://redis:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - media_data:/app/media
+      - logs_data:/app/logs
+      - creds_data:/app/creds
 
   scheduler:
     build:
