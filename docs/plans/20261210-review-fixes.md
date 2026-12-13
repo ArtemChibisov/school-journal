@@ -219,18 +219,18 @@
 - Modify: `admin_panel/settings.py`
 - Modify: `pipeline/tests/`
 
-- [ ] write failing test: with a send run already `PENDING`, a second `enqueue(JOB_TYPE_SEND, ...)`
+- [x] write failing test: with a send run already `PENDING`, a second `enqueue(JOB_TYPE_SEND, ...)`
       creates another active run
-- [ ] in `enqueue` for `JOB_TYPE_SEND`, inside one `transaction.atomic()`: lock the module row with
-      `select_for_update`, look for a send run `PENDING`/`RUNNING` younger than
+- [x] in `enqueue` for `JOB_TYPE_SEND`, inside one `transaction.atomic()`: lock the school year row (shared by
+      all its modules) with `select_for_update`, look for a send run `PENDING`/`RUNNING` younger than
       `PARENT_SEND_ACTIVE_TIMEOUT_MINUTES`, raise a dedicated error if one exists, else create the run
-- [ ] an older active send run counts as orphaned: mark it `FAILED` "abandoned" in the same transaction
+- [x] an older active send run counts as orphaned: mark it `FAILED` "abandoned" in the same transaction
       (today's thread runs never leave `PENDING`, so any existing database can have such runs)
-- [ ] show the refusal in the view with a link to the active run; a test-address send is refused too
+- [x] show the refusal in the view with a link to the active run; a test-address send is refused too
       while a real mailing runs, on purpose
-- [ ] write tests for refusal, for an orphaned run being failed and not blocking, and for a send allowed
+- [x] write tests for refusal, for an orphaned run being failed and not blocking, and for a send allowed
       after the previous one finished
-- [ ] run tests - must pass before next task
+- [x] run tests - must pass before next task
 
 ### Task 4: Claim each letter before contacting SMTP
 

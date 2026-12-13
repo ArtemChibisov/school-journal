@@ -28,7 +28,9 @@ import time
 
 from django.conf import settings
 from django.core.mail import EmailMessage
-from django.db import close_old_connections
+from datetime import timedelta
+
+from django.db import close_old_connections, transaction
 from django.utils import timezone
 
 from google_integration.drive import MIME_PDF
@@ -36,7 +38,7 @@ from google_integration.errors import GoogleIntegrationError
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
 from notifications.models import NotificationEvent
-from school_years.models import ClassGroup, SchoolModule
+from school_years.models import ClassGroup, SchoolModule, SchoolYear
 from school_years.report_folders import find_report_folder
 from school_years.imports.text import comparison_key
 from school_years.report_targets import docx_target_for_class
@@ -50,6 +52,14 @@ JOB_TYPE_SEND = "parent_reports_send"
 
 class EmptySelection(ValueError):
     """Parallels or classes were ticked, and together they match no class."""
+
+
+class SendAlreadyRunning(RuntimeError):
+    """Another parent-report send is still going; two at once would write to families twice."""
+
+    def __init__(self, job_run):
+        super().__init__("a parent-report send is already running")
+        self.job_run = job_run
 
 
 def class_codes_for(
@@ -436,7 +446,39 @@ def enqueue(job_type: str, **kwargs) -> JobRun:
         parallels=parallels,
         chosen=_chosen(students),
     )
-    job_run = JobRun.objects.create(
+    with transaction.atomic():
+        if job_type == JOB_TYPE_SEND:
+            # The school year row is the lock, shared by all its modules: two clicks on "send"
+            # queue up here, and the second one sees the run the first one created.
+            SchoolYear.objects.select_for_update().get(pk=module.school_year_id)
+            _refuse_if_sending()
+        job_run = _create_pending(job_type, module, codes, students, selected_class_codes, parallels, kwargs)
+    threading.Thread(target=_run_in_thread, args=(job_type, str(job_run.id)), daemon=True).start()
+    return job_run
+
+
+def _refuse_if_sending() -> None:
+    """Raise if a send is active; fail the ones too old to still be alive."""
+
+    minutes = int(getattr(settings, "PARENT_SEND_ACTIVE_TIMEOUT_MINUTES", 120))
+    cutoff = timezone.now() - timedelta(minutes=minutes)
+    active = JobRun.objects.filter(
+        job_type=JOB_TYPE_SEND, status__in=[JobRun.Status.PENDING, JobRun.Status.RUNNING]
+    )
+    for job_run in active.filter(started_at__lt=cutoff):
+        job_run.status = JobRun.Status.FAILED
+        job_run.finished_at = timezone.now()
+        job_run.result_json = {
+            "error": {"type": "abandoned", "message": f"still active after {minutes} minutes"}
+        }
+        job_run.save(update_fields=["status", "finished_at", "result_json"])
+    current = active.filter(started_at__gte=cutoff).order_by("-started_at").first()
+    if current is not None:
+        raise SendAlreadyRunning(current)
+
+
+def _create_pending(job_type, module, codes, students, selected_class_codes, parallels, kwargs) -> JobRun:
+    return JobRun.objects.create(
         job_type=job_type,
         status=JobRun.Status.PENDING,
         started_at=timezone.now(),
@@ -452,8 +494,6 @@ def enqueue(job_type: str, **kwargs) -> JobRun:
         },
         initiated_by=kwargs.get("initiated_by"),
     )
-    threading.Thread(target=_run_in_thread, args=(job_type, str(job_run.id)), daemon=True).start()
-    return job_run
 
 
 def _run_in_thread(job_type: str, job_run_id: str) -> None:
