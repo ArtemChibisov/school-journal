@@ -27,7 +27,7 @@ from pipeline.audit import log_criterion_event
 from pipeline.models import CriterionEntry
 from .models import TeacherConfirmation, TeacherContact
 from .invites import bot_username, build_invites
-from .recheck import run_teacher_recheck_job
+from .recheck import enqueue_teacher_recheck_job
 from .reminder_mutes import current_module, muted_teacher_ids, resolve_teacher, set_muted
 from .services import TelegramSendError, send_telegram
 
@@ -220,34 +220,21 @@ def _handle_teacher_confirmation(contact: TeacherContact, text: str) -> str:
         except TelegramSendError:
             pass
         return "repeat" if not created else "confirmed"
-    recheck_job = run_teacher_recheck_job(source_job_run=job_run, teacher_name=contact.name)
+    # Queued, not run here: the recheck asks OpenAI about every criterion, and Telegram resends
+    # an update the webhook does not answer quickly. The worker sends the teacher the result.
+    recheck_job, queued = enqueue_teacher_recheck_job(source_job_run=job_run, contact=contact, cycle=cycle)
     log_step(
         job_run=job_run,
         level=JobLog.Level.INFO,
-        message="Teacher recheck triggered",
+        message="Teacher recheck triggered" if queued else "Teacher recheck already queued",
         context={
             "teacher": contact.name,
             "chat_id": str(contact.chat_id),
             "recheck_job_id": str(recheck_job.id),
-            "recheck_status": recheck_job.status,
             "cycle": cycle,
             "max_cycles": max_cycles,
         },
     )
-    try:
-        _send_recheck_result_feedback(contact, source_job_run=job_run, recheck_job=recheck_job, cycle=cycle)
-    except TelegramSendError:
-        log_step(
-            job_run=job_run,
-            level=JobLog.Level.WARNING,
-            message="Teacher recheck feedback send failed",
-            context={
-                "teacher": contact.name,
-                "chat_id": str(contact.chat_id),
-                "recheck_job_id": str(recheck_job.id),
-                "cycle": cycle,
-            },
-        )
     return "repeat" if not created else "confirmed"
 
 REGISTRATION_LINK_REQUIRED_TEXT = (

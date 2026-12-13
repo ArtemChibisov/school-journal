@@ -13,7 +13,8 @@ from __future__ import annotations
 from django.utils import timezone
 
 from jobs.models import JobLog, JobRun
-from jobs.services import log_step
+from jobs.services import create_pending, log_step, start_run
+from jobs.tasks import queue_job
 from journal_links.models import ClassSheetLink
 from school_years.models import ClassGroup, SchoolYear
 from validation.job_runner import fetch_workbook_for_link
@@ -137,15 +138,13 @@ def check_workbook_grades(path: str, *, class_code: str, sheet_titles=None) -> d
     return {"problems": problems, "sheets_checked": sheets_checked, "grade_band": grade_band}
 
 
-def run_grade_value_check(*, class_code: str | None = None, initiated_by=None) -> JobRun:
+def run_grade_value_check(
+    *, class_code: str | None = None, initiated_by=None, job_run: JobRun | None = None
+) -> JobRun:
     """Read the journals and record every grade the report would lose."""
 
-    job_run = JobRun.objects.create(
-        job_type=JOB_TYPE,
-        status=JobRun.Status.RUNNING,
-        started_at=timezone.now(),
-        params_json={"class_code": class_code},
-        initiated_by=initiated_by,
+    job_run = start_run(
+        job_run, job_type=JOB_TYPE, params={"class_code": class_code}, initiated_by=initiated_by
     )
 
     links = ClassSheetLink.objects.filter(is_active=True)
@@ -217,3 +216,21 @@ def run_grade_value_check(*, class_code: str | None = None, initiated_by=None) -
         context={"classes": classes_checked, "problems": len(problems)},
     )
     return job_run
+
+
+def enqueue_grade_value_check(*, class_code: str | None = None, initiated_by=None) -> JobRun:
+    """Queue the check for the worker; it reads every journal, far too long for a request."""
+
+    job_run = create_pending(job_type=JOB_TYPE, params={"class_code": class_code}, initiated_by=initiated_by)
+    queue_job(job_run)
+    return job_run
+
+
+def run_queued_job(job_run: JobRun) -> JobRun:
+    """Adapter for `jobs.tasks.run_job`."""
+
+    return run_grade_value_check(
+        class_code=(job_run.params_json or {}).get("class_code"),
+        initiated_by=job_run.initiated_by,
+        job_run=job_run,
+    )

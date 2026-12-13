@@ -3,6 +3,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from jobs.models import JobLog, JobRun
+from jobs.tasks import run_job
 from notifications.models import TeacherConfirmation, TeacherContact
 from pipeline.models import CriterionEntry
 
@@ -15,6 +16,12 @@ class TeacherConfirmationRecheckTests(TestCase):
     def setUp(self):
         self.url = reverse("telegram_webhook")
         self.client = Client(headers={"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET})
+        # Run the queued recheck at once, through the same run_job the worker uses.
+        patcher = patch(
+            "notifications.recheck.queue_job", side_effect=lambda job_run: run_job.apply(args=[str(job_run.id)])
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     @patch("notifications.views.send_telegram")
     @patch("notifications.recheck.evaluate_criterion_text_with_ai")
@@ -206,3 +213,47 @@ class TeacherConfirmationRecheckTests(TestCase):
         self.assertEqual(limit_log.context_json["cycle"], 2)
         self.assertEqual(limit_log.context_json["max_cycles"], 1)
         self.assertIn("лимит", send_telegram_mock.call_args_list[-1].args[1].lower())
+
+
+@override_settings(TELEGRAM_WEBHOOK_SECRET=WEBHOOK_SECRET)
+class QueuedRecheckTests(TestCase):
+    """The webhook answers Telegram at once; OpenAI is asked in the worker."""
+
+    def setUp(self):
+        self.url = reverse("telegram_webhook")
+        self.client = Client(headers={"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET})
+        TeacherContact.objects.create(name="Teacher A", chat_id="101", is_active=True)
+        self.source_job = JobRun.objects.create(job_type="run_validation")
+
+    def _confirm(self):
+        return self.client.post(
+            self.url,
+            data={"message": {"text": f"исправил {self.source_job.id}", "chat": {"id": 101}}},
+            content_type="application/json",
+        )
+
+    @patch("notifications.views.send_telegram")
+    @patch("notifications.recheck.evaluate_criterion_text_with_ai")
+    def test_the_webhook_answers_before_any_recheck_runs(self, evaluate_mock, send_telegram_mock):
+        with patch("notifications.recheck.queue_job") as queue_job:
+            response = self._confirm()
+
+        self.assertEqual(response.status_code, 200)
+        evaluate_mock.assert_not_called()
+        send_telegram_mock.assert_not_called()
+        recheck = JobRun.objects.get(job_type="teacher_criteria_recheck")
+        self.assertEqual(recheck.status, JobRun.Status.PENDING)
+        self.assertEqual(recheck.params_json["chat_id"], "101")
+        queue_job.assert_called_once_with(recheck)
+
+    @patch("notifications.views.send_telegram")
+    def test_a_repeated_update_does_not_queue_a_second_recheck(self, send_telegram_mock):
+        with patch("notifications.recheck.queue_job") as queue_job:
+            self._confirm()
+            self._confirm()
+
+        self.assertEqual(JobRun.objects.filter(job_type="teacher_criteria_recheck").count(), 1)
+        queue_job.assert_called_once()
+        self.assertTrue(
+            JobLog.objects.filter(job_run=self.source_job, message="Teacher recheck already queued").exists()
+        )

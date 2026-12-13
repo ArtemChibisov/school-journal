@@ -39,6 +39,10 @@ REGISTRY: dict[str, str] = {
     "prepare_student_review_reports": "pipeline.student_review_reports:run_queued_job",
     "ai_criteria_class_review": "pipeline.ai_criteria_review:run_queued_job",
     "descriptor_criteria_fill_check": "validation.descriptor_criteria_fill:run_queued_job",
+    "validation": "validation.job_runner:run_queued_validation",
+    "check_missing_data": "validation.job_runner:run_queued_missing_data_check",
+    "grade_value_check": "validation.grade_value_check:run_queued_job",
+    "teacher_criteria_recheck": "notifications.recheck:run_queued_job",
 }
 
 # Error messages of letter claims released without knowing whether SMTP took the letter. The run

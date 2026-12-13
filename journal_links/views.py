@@ -26,8 +26,8 @@ from validation.descriptor_criteria_fill import (
     JOB_TYPE as DESCRIPTOR_CRITERIA_FILL_JOB_TYPE,
     enqueue_descriptor_criteria_fill_check_job,
 )
-from validation.grade_value_check import JOB_TYPE as GRADE_JOB_TYPE, run_grade_value_check
-from validation.job_runner import run_check_missing_data_job, run_validation_job
+from validation.grade_value_check import JOB_TYPE as GRADE_JOB_TYPE, enqueue_grade_value_check
+from validation.job_runner import enqueue_check_missing_data_job, enqueue_validation_job
 
 from .descriptor_fill_report import (
     CSV_HEADERS,
@@ -431,7 +431,7 @@ def disable_link(request, pk):
 @permission_required_403("jobs.run_validation", message="Доступ запрещён: нельзя запускать валидацию.")
 def run_link_validation(request, pk):
     link = get_object_or_404(ClassSheetLink, pk=pk)
-    job_run = run_validation_job(link_id=link.id, initiated_by=request.user if request.user.is_authenticated else None)
+    job_run = enqueue_validation_job(link_id=link.id, initiated_by=request.user if request.user.is_authenticated else None)
     return redirect("job_run_detail", run_id=job_run.id)
 
 
@@ -439,7 +439,7 @@ def run_link_validation(request, pk):
 @login_required
 @permission_required_403("jobs.run_check_missing_data", message="Доступ запрещён: нельзя запускать проверку незаполненности.")
 def run_missing_data_check(request):
-    job_run = run_check_missing_data_job(
+    job_run = enqueue_check_missing_data_job(
         all_active=True,
         initiated_by=request.user if request.user.is_authenticated else None,
     )
@@ -536,19 +536,6 @@ def grade_value_report(request):
 @require_POST
 def run_grade_value_check_view(request):
     class_code = (request.POST.get("class_code") or "").strip() or None
-    job_run = run_grade_value_check(class_code=class_code, initiated_by=request.user)
-
-    result = job_run.result_json or {}
-    total = result.get("problems_total", 0)
-    if total:
-        messages.warning(
-            request,
-            f"Проверка завершена: непонятных значений {total} "
-            f"в {result.get('classes_checked', 0)} классах.",
-        )
-    else:
-        messages.success(
-            request,
-            f"Проверка завершена: в {result.get('classes_checked', 0)} классах все оценки читаются.",
-        )
+    enqueue_grade_value_check(class_code=class_code, initiated_by=request.user)
+    messages.info(request, "Проверка оценок запущена — результат появится на этой странице.")
     return redirect("journal_links:grade_value_report")

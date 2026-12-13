@@ -3,7 +3,8 @@ from __future__ import annotations
 from django.utils import timezone
 
 from jobs.models import JobLog, JobRun
-from jobs.services import log_step
+from jobs.services import create_pending, log_step, start_run
+from jobs.tasks import queue_job
 from pipeline.audit import log_criterion_event
 from pipeline.models import CriterionEntry, ValidCriterionTemplate, normalize_criterion_name
 from pipeline.services import CriterionNormalizationError, evaluate_criterion_text_with_ai
@@ -186,17 +187,22 @@ def run_teacher_recheck_for_job(job_run: JobRun, *, teacher_name: str) -> dict:
     return summary
 
 
-def run_teacher_recheck_job(*, source_job_run: JobRun, teacher_name: str, initiated_by=None) -> JobRun:
-    recheck_job = JobRun.objects.create(
-        job_type="teacher_criteria_recheck",
-        status=JobRun.Status.RUNNING,
-        started_at=timezone.now(),
-        initiated_by=initiated_by,
-        params_json={
+RECHECK_JOB_TYPE = "teacher_criteria_recheck"
+
+
+def run_teacher_recheck_job(
+    *, source_job_run: JobRun, teacher_name: str, initiated_by=None, job_run: JobRun | None = None
+) -> JobRun:
+    queued = (job_run.params_json or {}) if job_run is not None else {}
+    recheck_job = start_run(
+        job_run,
+        job_type=RECHECK_JOB_TYPE,
+        params={
             "source_job_run_id": str(source_job_run.id),
             "teacher_name": teacher_name,
+            **{key: queued[key] for key in ("chat_id", "cycle") if key in queued},
         },
-        result_json={},
+        initiated_by=initiated_by,
     )
 
     _log(
@@ -231,4 +237,65 @@ def run_teacher_recheck_job(*, source_job_run: JobRun, teacher_name: str, initia
         recheck_job.finished_at = timezone.now()
         recheck_job.save(update_fields=["status", "result_json", "finished_at"])
 
+    return recheck_job
+
+
+def enqueue_teacher_recheck_job(*, source_job_run: JobRun, contact, cycle: int) -> tuple[JobRun, bool]:
+    """Queue the recheck the teacher asked for; (run, False) when one is already queued or running.
+
+    The recheck asks OpenAI about every criterion, far longer than Telegram waits for the webhook
+    to answer. Telegram then sends the same update again, so a repeat must not queue a second one.
+    """
+
+    active = JobRun.objects.filter(
+        job_type=RECHECK_JOB_TYPE,
+        status__in=[JobRun.Status.PENDING, JobRun.Status.RUNNING],
+        params_json__source_job_run_id=str(source_job_run.id),
+        params_json__teacher_name=contact.name,
+    ).first()
+    if active is not None:
+        return active, False
+    job_run = create_pending(
+        job_type=RECHECK_JOB_TYPE,
+        params={
+            "source_job_run_id": str(source_job_run.id),
+            "teacher_name": contact.name,
+            "chat_id": str(contact.chat_id),
+            "cycle": cycle,
+        },
+    )
+    queue_job(job_run)
+    return job_run, True
+
+
+def run_queued_job(job_run: JobRun) -> JobRun:
+    """Adapter for `jobs.tasks.run_job`: the recheck, then the answer to the teacher."""
+
+    from notifications.models import TeacherContact
+    from notifications.services import TelegramSendError
+    from notifications.views import _send_recheck_result_feedback
+
+    params = job_run.params_json or {}
+    source_job_run = JobRun.objects.get(id=params["source_job_run_id"])
+    cycle = int(params.get("cycle") or 1)
+    recheck_job = run_teacher_recheck_job(
+        source_job_run=source_job_run, teacher_name=params["teacher_name"], job_run=job_run
+    )
+    contact = TeacherContact.objects.filter(chat_id=str(params.get("chat_id") or "")).first()
+    if contact is None:
+        return recheck_job
+    try:
+        _send_recheck_result_feedback(contact, source_job_run=source_job_run, recheck_job=recheck_job, cycle=cycle)
+    except TelegramSendError:
+        log_step(
+            job_run=source_job_run,
+            level=JobLog.Level.WARNING,
+            message="Teacher recheck feedback send failed",
+            context={
+                "teacher": contact.name,
+                "chat_id": str(contact.chat_id),
+                "recheck_job_id": str(recheck_job.id),
+                "cycle": cycle,
+            },
+        )
     return recheck_job

@@ -14,7 +14,7 @@ from journal_links.models import ClassSheetLink
 from pipeline import ai_criteria_review, module_pdf_reports, module_pdf_scan, module_review_reports
 from pipeline import student_review_reports
 from school_years.models import SchoolModule, SchoolYear
-from validation import descriptor_criteria_fill
+from validation import descriptor_criteria_fill, grade_value_check, job_runner
 
 
 def _no_threads(*args, **kwargs):
@@ -70,6 +70,21 @@ class QueuedJobTests(TestCase):
                 "ai criteria review",
                 "pipeline.ai_criteria_review.run_ai_criteria_class_review_job",
                 lambda: ai_criteria_review.enqueue_ai_criteria_class_review_job(class_code="4A", all_active=False),
+            ),
+            (
+                "link validation",
+                "validation.job_runner.run_validation_job",
+                lambda: job_runner.enqueue_validation_job(link_id=self.link.id),
+            ),
+            (
+                "missing data check",
+                "validation.job_runner.run_check_missing_data_job",
+                lambda: job_runner.enqueue_check_missing_data_job(all_active=True),
+            ),
+            (
+                "grade value check",
+                "validation.grade_value_check.run_grade_value_check",
+                lambda: grade_value_check.enqueue_grade_value_check(class_code="4A"),
             ),
             (
                 "descriptor criteria fill check",
@@ -139,3 +154,17 @@ class QueuedJobTests(TestCase):
             with self.subTest(job_type=job_type):
                 module_name, _, name = path.partition(":")
                 self.assertTrue(callable(getattr(importlib.import_module(module_name), name)))
+
+    def test_a_runner_given_a_claimed_run_keeps_the_worker_marker(self):
+        """The marker is how a restarted worker finds what it was doing; a runner must not drop it."""
+
+        job_run = self._queue(
+            lambda: descriptor_criteria_fill.enqueue_descriptor_criteria_fill_check_job(class_code="4A", all_active=False)
+        )
+
+        with patch("validation.descriptor_criteria_fill._update_report_status"):
+            run_job.apply(args=[str(job_run.id)])
+
+        job_run.refresh_from_db()
+        self.assertIn("worker", job_run.params_json)
+        self.assertEqual(job_run.params_json["class_code"], "4A")

@@ -10,7 +10,8 @@ from urllib.request import urlopen
 from django.utils import timezone
 
 from jobs.models import JobLog, JobRun
-from jobs.services import log_step
+from jobs.services import create_pending, log_step, start_run
+from jobs.tasks import queue_job
 from journal_links.models import ClassSheetLink
 from notifications.models import NotificationEvent
 from notifications.services import TelegramSendError, send_telegram
@@ -21,6 +22,8 @@ import hashlib
 import json
 
 _GOOGLE_SHEET_RE = re.compile(r"/spreadsheets/d/([a-zA-Z0-9-_]+)")
+VALIDATION_JOB_TYPE = "validation"
+MISSING_DATA_JOB_TYPE = "check_missing_data"
 GOOGLE_ACCESS_MODE_PUBLIC = "public_link"
 GOOGLE_ACCESS_MODE_OAUTH_OWNER = "oauth_owner"
 GOOGLE_ACCESS_MODE_DEFAULT = GOOGLE_ACCESS_MODE_PUBLIC
@@ -154,6 +157,7 @@ def run_validation_job(
     class_code: str | None = None,
     all_active: bool = False,
     initiated_by=None,
+    job_run: JobRun | None = None,
 ) -> JobRun:
     links = _collect_links(link_id=link_id, class_code=class_code, all_active=all_active)
     params = {
@@ -162,13 +166,7 @@ def run_validation_job(
         "all_active": all_active,
     }
 
-    job_run = JobRun.objects.create(
-        job_type="validation",
-        status=JobRun.Status.RUNNING,
-        started_at=timezone.now(),
-        params_json=params,
-        initiated_by=initiated_by,
-    )
+    job_run = start_run(job_run, job_type=VALIDATION_JOB_TYPE, params=params, initiated_by=initiated_by)
 
     log_step(
         job_run=job_run,
@@ -357,16 +355,17 @@ def _payload_hash(payload: dict) -> str:
     return hashlib.sha256(serialized_payload.encode("utf-8")).hexdigest()
 
 
-def run_check_missing_data_job(*, link_id: int | None = None, class_code: str | None = None, all_active: bool = True, initiated_by=None) -> JobRun:
+def run_check_missing_data_job(
+    *,
+    link_id: int | None = None,
+    class_code: str | None = None,
+    all_active: bool = True,
+    initiated_by=None,
+    job_run: JobRun | None = None,
+) -> JobRun:
     links = _collect_links(link_id=link_id, class_code=class_code, all_active=all_active)
     params = {"link_id": link_id, "class_code": class_code, "all_active": all_active}
-    job_run = JobRun.objects.create(
-        job_type="check_missing_data",
-        status=JobRun.Status.RUNNING,
-        started_at=timezone.now(),
-        params_json=params,
-        initiated_by=initiated_by,
-    )
+    job_run = start_run(job_run, job_type=MISSING_DATA_JOB_TYPE, params=params, initiated_by=initiated_by)
     aggregated_issues: list[dict] = []
     telegram_status = "not_configured"
     telegram_reason = ""
@@ -443,3 +442,55 @@ def run_check_missing_data_job(*, link_id: int | None = None, class_code: str | 
         job_run.result_json = {"issues": aggregated_issues, "telegram": {"status": "failed", "reason": str(exc)}}
         job_run.save(update_fields=["status", "finished_at", "result_json"])
     return job_run
+
+
+def enqueue_validation_job(
+    *, link_id: int | None = None, class_code: str | None = None, all_active: bool = False, initiated_by=None
+) -> JobRun:
+    """Queue a validation for the worker; the request that asked for it answers at once."""
+
+    job_run = create_pending(
+        job_type=VALIDATION_JOB_TYPE,
+        params={"link_id": link_id, "class_code": class_code, "all_active": all_active},
+        initiated_by=initiated_by,
+    )
+    queue_job(job_run)
+    return job_run
+
+
+def enqueue_check_missing_data_job(
+    *, link_id: int | None = None, class_code: str | None = None, all_active: bool = True, initiated_by=None
+) -> JobRun:
+    job_run = create_pending(
+        job_type=MISSING_DATA_JOB_TYPE,
+        params={"link_id": link_id, "class_code": class_code, "all_active": all_active},
+        initiated_by=initiated_by,
+    )
+    queue_job(job_run)
+    return job_run
+
+
+def run_queued_validation(job_run: JobRun) -> JobRun:
+    """Adapter for `jobs.tasks.run_job`."""
+
+    params = job_run.params_json or {}
+    return run_validation_job(
+        link_id=params.get("link_id"),
+        class_code=params.get("class_code"),
+        all_active=bool(params.get("all_active")),
+        initiated_by=job_run.initiated_by,
+        job_run=job_run,
+    )
+
+
+def run_queued_missing_data_check(job_run: JobRun) -> JobRun:
+    """Adapter for `jobs.tasks.run_job`."""
+
+    params = job_run.params_json or {}
+    return run_check_missing_data_job(
+        link_id=params.get("link_id"),
+        class_code=params.get("class_code"),
+        all_active=bool(params.get("all_active", True)),
+        initiated_by=job_run.initiated_by,
+        job_run=job_run,
+    )
