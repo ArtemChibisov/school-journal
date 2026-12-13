@@ -73,3 +73,29 @@ class RequestJobTests(TestCase):
 
         self.assertContains(response, "Проверка выполняется")
         self.assertContains(response, 'http-equiv="refresh"')
+
+    def test_a_check_that_never_ran_is_not_shown_as_clean(self):
+        JobRun.objects.create(
+            job_type="grade_value_check",
+            status=JobRun.Status.FAILED,
+            result_json={"error": {"type": "QueueUnavailable", "message": "queue unavailable: refused"}},
+        )
+
+        response = self.client.get(reverse("journal_links:grade_value_report"))
+
+        self.assertContains(response, "queue unavailable")
+        self.assertNotContains(response, "Все оценки читаются")
+
+    def test_a_failed_check_without_an_error_text_still_renders(self):
+        """Every journal failed to download: FAILED with counts, but no `error` key."""
+
+        JobRun.objects.create(
+            job_type="grade_value_check",
+            status=JobRun.Status.FAILED,
+            result_json={"classes_checked": 0, "classes_failed": 3, "problems": []},
+        )
+
+        response = self.client.get(reverse("journal_links:grade_value_report"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "причина в технических логах")

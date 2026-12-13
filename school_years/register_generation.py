@@ -55,24 +55,29 @@ def attach(module: SchoolModule, class_group: ClassGroup, *, file_id: str, url: 
     `ClassSheetLink` — мост, через который журналы читает всё остальное.
     """
 
+    from django.db import transaction
+
     from journal_links.models import ClassSheetLink
 
-    ClassSheetLink.objects.update_or_create(
-        class_code=class_group.class_code,
-        subject_name="",
-        defaults={"google_sheet_url": url, "is_active": True},
-    )
-    ClassRegister.objects.update_or_create(
-        school_year=module.school_year,
-        module=module,
-        class_group=class_group,
-        defaults={
-            "google_sheet_url": url,
-            "google_file_id": file_id,
-            "status": ClassRegister.Status.CREATED,
-            "last_error_user_message": "",
-        },
-    )
+    # Both or neither: a legacy link left pointing at a copy that the failure handling then
+    # trashes would send validation and the reports to a file in the bin.
+    with transaction.atomic():
+        ClassSheetLink.objects.update_or_create(
+            class_code=class_group.class_code,
+            subject_name="",
+            defaults={"google_sheet_url": url, "is_active": True},
+        )
+        ClassRegister.objects.update_or_create(
+            school_year=module.school_year,
+            module=module,
+            class_group=class_group,
+            defaults={
+                "google_sheet_url": url,
+                "google_file_id": file_id,
+                "status": ClassRegister.Status.CREATED,
+                "last_error_user_message": "",
+            },
+        )
 
 
 def register_folder_url(module: SchoolModule, *, primary: bool) -> str:
@@ -241,8 +246,13 @@ def _unfinished_leftover(existing: dict, module: SchoolModule, class_group: Clas
     """
 
     from google_integration.errors import GoogleIntegrationError
+    from journal_links.models import ClassSheetLink
 
-    if ClassRegister.objects.filter(module=module, class_group=class_group).exclude(google_file_id="").exists():
+    registers = ClassRegister.objects.filter(module=module, class_group=class_group)
+    if registers.exclude(google_file_id="").exists() or registers.exclude(google_sheet_url="").exists():
+        return False
+    # Linked by URL only (made by hand, or attached through the legacy link): somebody uses it.
+    if ClassSheetLink.objects.filter(is_active=True, google_sheet_url__contains=existing["id"]).exists():
         return False
     try:
         titles = sheets.get_sheet_titles(existing["id"])

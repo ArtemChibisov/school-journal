@@ -1,10 +1,14 @@
 from unittest.mock import patch
 
-from django.test import TestCase
+from datetime import timedelta
+
+from django.db import OperationalError
+from django.test import TestCase, override_settings
+from django.utils import timezone
 
 from jobs import tasks
 from jobs.models import JobRun
-from jobs.tasks import INTERRUPTED_CLAIM, fail_interrupted_runs, queue_job, run_job
+from jobs.tasks import INTERRUPTED_CLAIM, fail_interrupted_runs, fail_stale_runs, queue_job, run_job
 from notifications.models import NotificationEvent
 
 FAKE_TYPE = "test_job"
@@ -176,3 +180,135 @@ class InterruptedRunTests(TestCase):
         self.assertEqual(claim.error_message, INTERRUPTED_CLAIM)
         other_claim.refresh_from_db()
         self.assertEqual(other_claim.status, NotificationEvent.Status.PENDING)
+
+
+@override_settings(JOB_STALE_AFTER_MINUTES=60)
+class StaleRunTests(TestCase):
+    """A run nothing will ever finish: its pool process was killed, or its message was lost."""
+
+    def _run(self, status, minutes_ago, job_type="validation"):
+        return JobRun.objects.create(
+            job_type=job_type, status=status, started_at=timezone.now() - timedelta(minutes=minutes_ago)
+        )
+
+    def test_old_pending_and_running_runs_are_failed(self):
+        old_pending = self._run(JobRun.Status.PENDING, 61)
+        old_running = self._run(JobRun.Status.RUNNING, 61, job_type="module_review_reports")
+        young = self._run(JobRun.Status.RUNNING, 30)
+        finished = self._run(JobRun.Status.SUCCESS, 600)
+        claim = NotificationEvent.objects.create(
+            job_run=old_running,
+            teacher_name="x",
+            channel=NotificationEvent.Channel.EMAIL,
+            status=NotificationEvent.Status.PENDING,
+            payload_hash="h",
+        )
+
+        failed = fail_stale_runs()
+
+        self.assertEqual(failed, 2)
+        for job_run, status in (
+            (old_pending, JobRun.Status.FAILED),
+            (old_running, JobRun.Status.FAILED),
+            (young, JobRun.Status.RUNNING),
+            (finished, JobRun.Status.SUCCESS),
+        ):
+            job_run.refresh_from_db()
+            self.assertEqual(job_run.status, status)
+        claim.refresh_from_db()
+        self.assertEqual(claim.status, NotificationEvent.Status.ERROR)
+
+    def test_job_types_outside_the_queue_are_left_to_their_own_code(self):
+        other = self._run(JobRun.Status.RUNNING, 600, job_type="register_generation")
+
+        fail_stale_runs()
+
+        other.refresh_from_db()
+        self.assertEqual(other.status, JobRun.Status.RUNNING)
+
+    def test_the_scheduler_loop_sweeps_on_every_tick(self):
+        from django.core.management import call_command
+
+        with patch("validation.management.commands.run_descriptor_criteria_scheduler.fail_stale_runs") as sweep, patch(
+            "validation.management.commands.run_descriptor_criteria_scheduler.run_due_descriptor_criteria_schedule"
+        ):
+            call_command("run_descriptor_criteria_scheduler", "--once")
+
+        sweep.assert_called_once()
+
+
+class ClaimRetryTests(TestCase):
+    def setUp(self):
+        SEEN.clear()
+        patcher = patch.dict(tasks.REGISTRY, {FAKE_TYPE: "jobs.tests.test_tasks:record_adapter"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_database_error_while_claiming_retries_the_task(self):
+        """Acked and dropped, the message would leave the run PENDING for good."""
+
+        job_run = JobRun.objects.create(job_type=FAKE_TYPE, status=JobRun.Status.PENDING)
+        real_claim = tasks._claim
+        calls = []
+
+        def flaky(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OperationalError("server closed the connection unexpectedly")
+            return real_claim(*args, **kwargs)
+
+        with patch("jobs.tasks._claim", side_effect=flaky), patch.object(run_job, "retry_backoff", False):
+            run_job.apply(args=[str(job_run.id)])
+
+        job_run.refresh_from_db()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(job_run.status, JobRun.Status.SUCCESS)
+
+
+@override_settings(JOB_STALE_AFTER_MINUTES=360, PARENT_SEND_ACTIVE_TIMEOUT_MINUTES=720)
+class StaleRunTimeoutTests(TestCase):
+    def _run(self, job_type, minutes_ago):
+        return JobRun.objects.create(
+            job_type=job_type,
+            status=JobRun.Status.RUNNING,
+            started_at=timezone.now() - timedelta(minutes=minutes_ago),
+        )
+
+    def test_a_mailing_allowed_longer_is_not_cut_short(self):
+        mailing = self._run("parent_reports_send", 400)
+
+        fail_stale_runs()
+
+        mailing.refresh_from_db()
+        self.assertEqual(mailing.status, JobRun.Status.RUNNING)
+
+    def test_a_fill_check_with_a_longer_schedule_timeout_is_not_cut_short(self):
+        from journal_links.models import DescriptorCriteriaCheckSchedule
+
+        schedule = DescriptorCriteriaCheckSchedule.load()
+        schedule.active_job_timeout_minutes = 600
+        schedule.save()
+        check = self._run("descriptor_criteria_fill_check", 400)
+
+        fail_stale_runs()
+
+        check.refresh_from_db()
+        self.assertEqual(check.status, JobRun.Status.RUNNING)
+
+    def test_other_jobs_still_use_the_general_bound(self):
+        report = self._run("module_review_reports", 400)
+
+        fail_stale_runs()
+
+        report.refresh_from_db()
+        self.assertEqual(report.status, JobRun.Status.FAILED)
+
+
+class ClaimRetryWindowTests(TestCase):
+    def test_retries_outlast_a_database_restart(self):
+        """Five jittered retries gave up within about 30 seconds and dropped the message."""
+
+        delays = [min(run_job.retry_backoff_max, 2 ** attempt) for attempt in range(run_job.max_retries)]
+
+        self.assertFalse(run_job.retry_jitter)
+        self.assertGreaterEqual(sum(delays), 30 * 60)

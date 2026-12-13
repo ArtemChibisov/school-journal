@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
 from django.utils import timezone
 
 from jobs.models import JobLog, JobRun
@@ -8,6 +10,8 @@ from jobs.tasks import queue_job
 from pipeline.audit import log_criterion_event
 from pipeline.models import CriterionEntry, ValidCriterionTemplate, normalize_criterion_name
 from pipeline.services import CriterionNormalizationError, evaluate_criterion_text_with_ai
+
+from .services import TelegramSendError, send_telegram
 
 
 def _log(job_run: JobRun, level: str, message: str, context: dict | None = None) -> None:
@@ -188,6 +192,7 @@ def run_teacher_recheck_for_job(job_run: JobRun, *, teacher_name: str) -> dict:
 
 
 RECHECK_JOB_TYPE = "teacher_criteria_recheck"
+RECHECK_STALE_AFTER_MINUTES = 30
 
 
 def run_teacher_recheck_job(
@@ -240,6 +245,15 @@ def run_teacher_recheck_job(
     return recheck_job
 
 
+def _claimed_at(job_run: JobRun):
+    """When a worker took the run; its queue time when the marker has none."""
+
+    from django.utils.dateparse import parse_datetime
+
+    raw = ((job_run.params_json or {}).get("worker") or {}).get("claimed_at")
+    return (parse_datetime(raw) if raw else None) or job_run.started_at
+
+
 def enqueue_teacher_recheck_job(*, source_job_run: JobRun, contact, cycle: int) -> tuple[JobRun, bool]:
     """Queue the recheck the teacher asked for; (run, False) when one is already queued or running.
 
@@ -252,9 +266,25 @@ def enqueue_teacher_recheck_job(*, source_job_run: JobRun, contact, cycle: int) 
         status__in=[JobRun.Status.PENDING, JobRun.Status.RUNNING],
         params_json__source_job_run_id=str(source_job_run.id),
         params_json__teacher_name=contact.name,
-    ).first()
-    if active is not None:
-        return active, False
+    )
+    # A recheck asks OpenAI about one teacher's criteria: minutes, not hours. One RUNNING for
+    # longer since a worker took it was lost with its process; it must not swallow every later
+    # confirmation of that teacher. Time is counted from the claim, not from queueing: a recheck
+    # waiting behind a long mailing is not lost, and replacing it would burn a cycle for nothing.
+    # A PENDING one is left to jobs.tasks.fail_stale_runs.
+    stale_before = timezone.now() - timedelta(minutes=RECHECK_STALE_AFTER_MINUTES)
+    for stuck in active.filter(status=JobRun.Status.RUNNING):
+        if _claimed_at(stuck) >= stale_before:
+            continue
+        stuck.status = JobRun.Status.FAILED
+        stuck.finished_at = timezone.now()
+        stuck.result_json = {
+            "error": {"type": "Abandoned", "message": f"still active after {RECHECK_STALE_AFTER_MINUTES} minutes"}
+        }
+        stuck.save(update_fields=["status", "finished_at", "result_json"])
+    current = active.first()
+    if current is not None:
+        return current, False
     job_run = create_pending(
         job_type=RECHECK_JOB_TYPE,
         params={
@@ -268,12 +298,47 @@ def enqueue_teacher_recheck_job(*, source_job_run: JobRun, contact, cycle: int) 
     return job_run, True
 
 
+def send_recheck_result_feedback(contact, *, source_job_run: JobRun, recheck_job: JobRun, cycle: int) -> None:
+    summary = ((recheck_job.result_json or {}).get("summary") or {})
+    still_invalid = int(summary.get("still_invalid") or 0)
+    failed = int(summary.get("failed") or 0)
+    became_valid = int(summary.get("became_valid") or 0)
+    checked = int(summary.get("checked") or 0)
+
+    if still_invalid > 0 or failed > 0:
+        text = (
+            "Проверка обновлений завершена. Остались невалидные критерии.\n"
+            f"Цикл: {cycle}.\n"
+            f"Проверено: {checked}, исправлено: {became_valid}, осталось: {still_invalid}, ошибок AI: {failed}.\n"
+            "Исправьте критерии и отправьте подтверждение снова."
+        )
+    else:
+        text = (
+            "Отлично, всё ок — невалидных критериев больше нет.\n"
+            f"Цикл: {cycle}.\n"
+            f"Проверено: {checked}, исправлено: {became_valid}."
+        )
+
+    send_telegram(contact.chat_id, text)
+    log_step(
+        job_run=source_job_run,
+        level=JobLog.Level.INFO,
+        message="Teacher recheck feedback sent",
+        context={
+            "teacher": contact.name,
+            "chat_id": str(contact.chat_id),
+            "recheck_job_id": str(recheck_job.id),
+            "cycle": cycle,
+            "still_invalid": still_invalid,
+            "failed": failed,
+        },
+    )
+
+
 def run_queued_job(job_run: JobRun) -> JobRun:
     """Adapter for `jobs.tasks.run_job`: the recheck, then the answer to the teacher."""
 
     from notifications.models import TeacherContact
-    from notifications.services import TelegramSendError
-    from notifications.views import _send_recheck_result_feedback
 
     params = job_run.params_json or {}
     source_job_run = JobRun.objects.get(id=params["source_job_run_id"])
@@ -285,7 +350,7 @@ def run_queued_job(job_run: JobRun) -> JobRun:
     if contact is None:
         return recheck_job
     try:
-        _send_recheck_result_feedback(contact, source_job_run=source_job_run, recheck_job=recheck_job, cycle=cycle)
+        send_recheck_result_feedback(contact, source_job_run=source_job_run, recheck_job=recheck_job, cycle=cycle)
     except TelegramSendError:
         log_step(
             job_run=source_job_run,

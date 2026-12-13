@@ -30,3 +30,15 @@ def telegram_webhook_config_problem(*, debug: bool, bot_token: str, secret: str)
             "without it the webhook refuses every call and the bot receives nothing."
         )
     return None
+
+
+def parse_env_flag(value: str | None, *, default: bool) -> bool:
+    """An on/off environment value. Unset or empty means the default.
+
+    `.env.example` lists optional flags with an empty value; read as "off", such a line would
+    silently override a default that depends on other settings.
+    """
+
+    if value is None or not value.strip():
+        return default
+    return value.strip().strip('"').strip("'").lower() in {"1", "true", "yes", "on"}

@@ -411,6 +411,29 @@
 - [x] write tests for the failure cleanup, the leftover cleanup and the normal path
 - [x] run tests - must pass before next task
 
+### Review round after Tasks 6-12 (revmux `tasks6-12/01-initial`)
+
+- [x] `jobs.tasks.fail_stale_runs` fails any queued run PENDING/RUNNING for longer than
+      `JOB_STALE_AFTER_MINUTES` (360) and releases its claims; the scheduler loop runs it every tick
+      (a killed pool process or a lost message left runs active for ever)
+- [x] a teacher recheck active for more than 30 minutes no longer swallows the next confirmation
+- [x] `run_job` retries a database error while claiming instead of losing the message
+- [x] an empty env flag means "not set" (`CELERY_TASK_ALWAYS_EAGER=` from `.env.example` turned eager
+      mode off and every local job failed "queue unavailable")
+- [x] module reports report a ticked class missing from the roster instead of dropping it
+- [x] the grade page shows a failed check instead of "all grades readable"
+- [x] one `release_claims` and one prefix constant for released letter claims; recheck feedback lives in
+      `notifications/recheck.py` (no import from views)
+- [x] register generation also treats a URL-only register or an active legacy link as attached; attaching
+      writes both rows in one transaction
+- [x] tests: attached journal with the prototype is kept; every params-rewriting runner keeps the marker
+- [x] round 02: the grade page renders a failed check without an error key (was HTTP 500); a recheck counts
+      as stuck only when RUNNING for 30 minutes since its claim (`worker.claimed_at`), never while it waits
+      in the queue; the sweep keeps the longer parent-send and fill-check timeouts; claim retries span
+      about an hour
+- [ ] pre-existing, not done: Telegram `update_id` is not stored, so a resend after a finished recheck
+      or two simultaneous deliveries can run it twice (needs a model with a unique constraint)
+
 ### Task 13: Turn Google token refresh failures into "Reconnect Google"
 
 **Files:**

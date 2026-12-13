@@ -49,6 +49,11 @@
     <section class="alert alert-info" role="status">
       Проверка выполняется — журналы читаются в фоне. Страница обновляется автоматически.
     </section>
+  {% elif job_run.status == "failed" %}
+    <section class="alert alert-danger" role="alert">
+      Проверка не выполнилась: {% firstof result.error.message result.error "причина в технических логах" %}.
+      Запустите её ещё раз.
+    </section>
   {% elif job_run %}
     <section class="row g-3 mb-4">
       <div class="col-12 col-md-6 col-xl-3">

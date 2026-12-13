@@ -128,6 +128,19 @@ class ModuleReviewReportsTests(TestCase):
         self.assertIn("журнал", skipped[0]["reason"])
         self.assertEqual(job_run.result_json["summary"]["classes_skipped"], 1)
 
+    def test_a_ticked_class_missing_from_the_roster_is_reported_not_dropped(self):
+        """The form lists journal links; a code the roster spells differently must still show up."""
+
+        self._class("2А", 2)
+
+        job_run = self._run(class_codes=["2А", "0M"])
+
+        rows = {row["class_code"]: row for row in job_run.result_json["classes"]}
+        self.assertEqual(rows["0M"]["status"], "skipped")
+        self.assertIn("0M", rows["0M"]["reason"])
+        self.assertEqual(job_run.result_json["summary"]["classes_skipped"], 1)
+        self.assertEqual(job_run.result_json["summary"]["classes_total"], 2)
+
     def test_every_class_is_built_in_one_run(self):
         self._class("2А", 2)
         self._class("7А", 7)

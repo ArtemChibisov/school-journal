@@ -155,16 +155,69 @@ class QueuedJobTests(TestCase):
                 module_name, _, name = path.partition(":")
                 self.assertTrue(callable(getattr(importlib.import_module(module_name), name)))
 
-    def test_a_runner_given_a_claimed_run_keeps_the_worker_marker(self):
-        """The marker is how a restarted worker finds what it was doing; a runner must not drop it."""
+    def test_every_runner_given_a_claimed_run_keeps_the_worker_marker(self):
+        """The marker is how a restarted worker finds what it was doing; a runner must not drop it.
 
-        job_run = self._queue(
-            lambda: descriptor_criteria_fill.enqueue_descriptor_criteria_fill_check_job(class_code="4A", all_active=False)
-        )
+        Each of these runners rewrites the run's params when it starts.
+        """
 
-        with patch("validation.descriptor_criteria_fill._update_report_status"):
-            run_job.apply(args=[str(job_run.id)])
+        from contextlib import ExitStack
 
-        job_run.refresh_from_db()
-        self.assertIn("worker", job_run.params_json)
-        self.assertEqual(job_run.params_json["class_code"], "4A")
+        from notifications.models import TeacherContact
+        from notifications.recheck import enqueue_teacher_recheck_job
+
+        contact = TeacherContact.objects.create(name="Teacher A", chat_id="101", is_active=True)
+        source = JobRun.objects.create(job_type="run_validation")
+        no_google = {"side_effect": RuntimeError("no Google in tests")}
+        cases = [
+            (
+                "fill check",
+                lambda: descriptor_criteria_fill.enqueue_descriptor_criteria_fill_check_job(class_code="ZZ", all_active=False),
+                {"validation.descriptor_criteria_fill._update_report_status": {}},
+            ),
+            (
+                "ai review",
+                lambda: ai_criteria_review.enqueue_ai_criteria_class_review_job(class_code="ZZ", all_active=False),
+                {"pipeline.ai_criteria_review._update_ai_report_status": {}},
+            ),
+            (
+                "student reports",
+                lambda: student_review_reports.enqueue_prepare_student_review_reports_job(
+                    class_sheet_link_id=self.link.id,
+                    drive_folder_url="https://drive.google.com/drive/folders/folder123456789",
+                    module_number=1,
+                    module_dates="",
+                ),
+                {
+                    "pipeline.student_review_reports.fetch_workbook_for_link": no_google,
+                    "pipeline.student_review_reports.upload_docx_files_to_drive_folder": {},
+                },
+            ),
+            (
+                "validation",
+                lambda: job_runner.enqueue_validation_job(class_code="ZZ"),
+                {"validation.job_runner.fetch_workbook_for_link": no_google},
+            ),
+            (
+                "grade check",
+                lambda: grade_value_check.enqueue_grade_value_check(class_code="ZZ"),
+                {"validation.grade_value_check.fetch_workbook_for_link": no_google},
+            ),
+            (
+                "teacher recheck",
+                lambda: enqueue_teacher_recheck_job(source_job_run=source, contact=contact, cycle=1)[0],
+                {"notifications.recheck.send_telegram": {}},
+            ),
+        ]
+        for name, enqueue, patches in cases:
+            with self.subTest(job=name):
+                job_run = self._queue(enqueue)
+
+                with ExitStack() as stack:
+                    for target, kwargs in patches.items():
+                        stack.enter_context(patch(target, **kwargs))
+                    run_job.apply(args=[str(job_run.id)])
+
+                job_run.refresh_from_db()
+                self.assertNotEqual(job_run.status, JobRun.Status.PENDING)
+                self.assertIn("worker", job_run.params_json)

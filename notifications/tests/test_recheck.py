@@ -23,7 +23,7 @@ class TeacherConfirmationRecheckTests(TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    @patch("notifications.views.send_telegram")
+    @patch("notifications.recheck.send_telegram")
     @patch("notifications.recheck.evaluate_criterion_text_with_ai")
     def test_confirmation_triggers_recheck_only_for_confirming_teacher_invalid_entries(self, evaluate_mock, send_telegram_mock):
         evaluate_mock.side_effect = [
@@ -125,7 +125,7 @@ class TeacherConfirmationRecheckTests(TestCase):
         recheck_log = JobLog.objects.get(job_run=source_job, message="Teacher recheck triggered")
         self.assertEqual(recheck_log.context_json["cycle"], 1)
 
-    @patch("notifications.views.send_telegram")
+    @patch("notifications.recheck.send_telegram")
     @patch("notifications.recheck.evaluate_criterion_text_with_ai")
     def test_confirmation_sends_final_success_message_when_no_invalid_left(self, evaluate_mock, send_telegram_mock):
         evaluate_mock.return_value = {
@@ -257,3 +257,57 @@ class QueuedRecheckTests(TestCase):
         self.assertTrue(
             JobLog.objects.filter(job_run=self.source_job, message="Teacher recheck already queued").exists()
         )
+
+    def _recheck(self, status, *, created_ago, claimed_ago=None):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        params = {"source_job_run_id": str(self.source_job.id), "teacher_name": "Teacher A"}
+        if claimed_ago is not None:
+            params["worker"] = {
+                "task_id": "t",
+                "hostname": "celery@worker",
+                "claimed_at": (timezone.now() - timedelta(minutes=claimed_ago)).isoformat(),
+            }
+        return JobRun.objects.create(
+            job_type="teacher_criteria_recheck",
+            status=status,
+            started_at=timezone.now() - timedelta(minutes=created_ago),
+            params_json=params,
+        )
+
+    @patch("notifications.views.send_telegram")
+    def test_a_recheck_running_for_long_does_not_block_the_next_one(self, send_telegram_mock):
+        stuck = self._recheck(JobRun.Status.RUNNING, created_ago=120, claimed_ago=120)
+
+        with patch("notifications.recheck.queue_job") as queue_job:
+            self._confirm()
+
+        stuck.refresh_from_db()
+        self.assertEqual(stuck.status, JobRun.Status.FAILED)
+        queue_job.assert_called_once()
+
+    @patch("notifications.views.send_telegram")
+    def test_a_recheck_still_waiting_in_the_queue_is_not_replaced(self, send_telegram_mock):
+        """Behind a long mailing it can wait for hours; replacing it would burn a cycle for nothing."""
+
+        waiting = self._recheck(JobRun.Status.PENDING, created_ago=120)
+
+        with patch("notifications.recheck.queue_job") as queue_job:
+            self._confirm()
+
+        waiting.refresh_from_db()
+        self.assertEqual(waiting.status, JobRun.Status.PENDING)
+        queue_job.assert_not_called()
+
+    @patch("notifications.views.send_telegram")
+    def test_a_recheck_that_just_started_after_a_long_wait_is_not_replaced(self, send_telegram_mock):
+        working = self._recheck(JobRun.Status.RUNNING, created_ago=120, claimed_ago=2)
+
+        with patch("notifications.recheck.queue_job") as queue_job:
+            self._confirm()
+
+        working.refresh_from_db()
+        self.assertEqual(working.status, JobRun.Status.RUNNING)
+        queue_job.assert_not_called()
