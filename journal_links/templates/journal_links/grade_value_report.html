@@ -51,7 +51,7 @@
     </section>
   {% elif job_run.status == "failed" %}
     <section class="alert alert-danger" role="alert">
-      Проверка не выполнилась: {{ result.error.message|default:result.error|default:"причина в технических логах" }}.
+      Проверка не выполнилась: {% firstof result.error.message result.error "причина в технических логах" %}.
       Запустите её ещё раз.
     </section>
   {% elif job_run %}

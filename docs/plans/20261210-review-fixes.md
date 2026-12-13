@@ -427,6 +427,10 @@
 - [x] register generation also treats a URL-only register or an active legacy link as attached; attaching
       writes both rows in one transaction
 - [x] tests: attached journal with the prototype is kept; every params-rewriting runner keeps the marker
+- [x] round 02: the grade page renders a failed check without an error key (was HTTP 500); a recheck counts
+      as stuck only when RUNNING for 30 minutes since its claim (`worker.claimed_at`), never while it waits
+      in the queue; the sweep keeps the longer parent-send and fill-check timeouts; claim retries span
+      about an hour
 - [ ] pre-existing, not done: Telegram `update_id` is not stored, so a resend after a finished recheck
       or two simultaneous deliveries can run it twice (needs a model with a unique constraint)
 

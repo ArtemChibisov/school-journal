@@ -263,3 +263,52 @@ class ClaimRetryTests(TestCase):
         job_run.refresh_from_db()
         self.assertEqual(len(calls), 2)
         self.assertEqual(job_run.status, JobRun.Status.SUCCESS)
+
+
+@override_settings(JOB_STALE_AFTER_MINUTES=360, PARENT_SEND_ACTIVE_TIMEOUT_MINUTES=720)
+class StaleRunTimeoutTests(TestCase):
+    def _run(self, job_type, minutes_ago):
+        return JobRun.objects.create(
+            job_type=job_type,
+            status=JobRun.Status.RUNNING,
+            started_at=timezone.now() - timedelta(minutes=minutes_ago),
+        )
+
+    def test_a_mailing_allowed_longer_is_not_cut_short(self):
+        mailing = self._run("parent_reports_send", 400)
+
+        fail_stale_runs()
+
+        mailing.refresh_from_db()
+        self.assertEqual(mailing.status, JobRun.Status.RUNNING)
+
+    def test_a_fill_check_with_a_longer_schedule_timeout_is_not_cut_short(self):
+        from journal_links.models import DescriptorCriteriaCheckSchedule
+
+        schedule = DescriptorCriteriaCheckSchedule.load()
+        schedule.active_job_timeout_minutes = 600
+        schedule.save()
+        check = self._run("descriptor_criteria_fill_check", 400)
+
+        fail_stale_runs()
+
+        check.refresh_from_db()
+        self.assertEqual(check.status, JobRun.Status.RUNNING)
+
+    def test_other_jobs_still_use_the_general_bound(self):
+        report = self._run("module_review_reports", 400)
+
+        fail_stale_runs()
+
+        report.refresh_from_db()
+        self.assertEqual(report.status, JobRun.Status.FAILED)
+
+
+class ClaimRetryWindowTests(TestCase):
+    def test_retries_outlast_a_database_restart(self):
+        """Five jittered retries gave up within about 30 seconds and dropped the message."""
+
+        delays = [min(run_job.retry_backoff_max, 2 ** attempt) for attempt in range(run_job.max_retries)]
+
+        self.assertFalse(run_job.retry_jitter)
+        self.assertGreaterEqual(sum(delays), 30 * 60)

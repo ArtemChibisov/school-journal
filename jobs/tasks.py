@@ -14,7 +14,7 @@ to start it again:
 - `fail_stale_runs`, on every scheduler tick, fails any queued run active for longer than
   `JOB_STALE_AFTER_MINUTES` - a pool process killed while the worker lived on, or a message lost
   while its run was still PENDING;
-- a database error while claiming retries the task, so the message is not dropped.
+- a database error while claiming retries the task for about an hour before giving up.
 """
 
 from __future__ import annotations
@@ -98,7 +98,8 @@ def _claim(job_run_id: str, *, task_id: str, hostname: str) -> JobRun | None:
         job_run.started_at = job_run.started_at or timezone.now()
         job_run.params_json = {
             **(job_run.params_json or {}),
-            "worker": {"task_id": task_id, "hostname": hostname},
+            # claimed_at: when work began, as opposed to started_at, set when the run was queued.
+            "worker": {"task_id": task_id, "hostname": hostname, "claimed_at": timezone.now().isoformat()},
         }
         job_run.save(update_fields=["status", "started_at", "params_json"])
         return job_run
@@ -112,8 +113,12 @@ def _claim(job_run_id: str, *, task_id: str, hostname: str) -> JobRun | None:
     # that is briefly away must not cost the message: Celery acks a failed task, and the run
     # would stay PENDING with nothing to take it.
     autoretry_for=(OperationalError, InterfaceError),
+    # 1, 2, 4 ... seconds, then every 5 minutes: about an hour in all, longer than a database
+    # restart or a full disk being cleared. No jitter, so the window is the window.
     retry_backoff=True,
-    max_retries=5,
+    retry_backoff_max=300,
+    retry_jitter=False,
+    max_retries=20,
 )
 def run_job(self, job_run_id: str) -> str:
     hostname = self.request.hostname or socket.gethostname()
@@ -172,6 +177,18 @@ def fail_interrupted_runs(hostname: str) -> int:
     return count
 
 
+def _own_timeout_minutes(job_type: str) -> int:
+    """The timeout a job type already has elsewhere, or 0 when it has none."""
+
+    if job_type == "parent_reports_send":
+        return int(getattr(settings, "PARENT_SEND_ACTIVE_TIMEOUT_MINUTES", 0) or 0)
+    if job_type == "descriptor_criteria_fill_check":
+        from journal_links.models import DescriptorCriteriaCheckSchedule
+
+        return int(DescriptorCriteriaCheckSchedule.load().active_job_timeout_minutes or 0)
+    return 0
+
+
 def fail_stale_runs(*, now=None) -> int:
     """Fail queued runs that have been PENDING or RUNNING for longer than any job takes.
 
@@ -182,14 +199,18 @@ def fail_stale_runs(*, now=None) -> int:
     """
 
     now = now or timezone.now()
-    minutes = int(getattr(settings, "JOB_STALE_AFTER_MINUTES", 360))
-    stale = JobRun.objects.filter(
+    general = int(getattr(settings, "JOB_STALE_AFTER_MINUTES", 360))
+    active = JobRun.objects.filter(
         job_type__in=list(REGISTRY),
         status__in=[JobRun.Status.PENDING, JobRun.Status.RUNNING],
-        started_at__lt=now - timedelta(minutes=minutes),
+        started_at__lt=now - timedelta(minutes=general),
     )
     count = 0
-    for job_run in stale:
+    for job_run in active:
+        # A job type with its own, longer timeout keeps it: the operator raised it on purpose.
+        minutes = max(general, _own_timeout_minutes(job_run.job_type))
+        if job_run.started_at >= now - timedelta(minutes=minutes):
+            continue
         _fail(job_run, error_type="Abandoned", message=f"still {job_run.status} after {minutes} minutes")
         release_claims(job_run, STALE_CLAIM)
         count += 1

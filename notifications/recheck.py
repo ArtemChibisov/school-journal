@@ -245,6 +245,15 @@ def run_teacher_recheck_job(
     return recheck_job
 
 
+def _claimed_at(job_run: JobRun):
+    """When a worker took the run; its queue time when the marker has none."""
+
+    from django.utils.dateparse import parse_datetime
+
+    raw = ((job_run.params_json or {}).get("worker") or {}).get("claimed_at")
+    return (parse_datetime(raw) if raw else None) or job_run.started_at
+
+
 def enqueue_teacher_recheck_job(*, source_job_run: JobRun, contact, cycle: int) -> tuple[JobRun, bool]:
     """Queue the recheck the teacher asked for; (run, False) when one is already queued or running.
 
@@ -258,18 +267,22 @@ def enqueue_teacher_recheck_job(*, source_job_run: JobRun, contact, cycle: int) 
         params_json__source_job_run_id=str(source_job_run.id),
         params_json__teacher_name=contact.name,
     )
-    # A recheck asks OpenAI about one teacher's criteria: minutes, not hours. One still "active"
-    # after that was lost (killed process, dropped message); it must not swallow every later
-    # confirmation of that teacher.
+    # A recheck asks OpenAI about one teacher's criteria: minutes, not hours. One RUNNING for
+    # longer since a worker took it was lost with its process; it must not swallow every later
+    # confirmation of that teacher. Time is counted from the claim, not from queueing: a recheck
+    # waiting behind a long mailing is not lost, and replacing it would burn a cycle for nothing.
+    # A PENDING one is left to jobs.tasks.fail_stale_runs.
     stale_before = timezone.now() - timedelta(minutes=RECHECK_STALE_AFTER_MINUTES)
-    for stuck in active.filter(started_at__lt=stale_before):
+    for stuck in active.filter(status=JobRun.Status.RUNNING):
+        if _claimed_at(stuck) >= stale_before:
+            continue
         stuck.status = JobRun.Status.FAILED
         stuck.finished_at = timezone.now()
         stuck.result_json = {
             "error": {"type": "Abandoned", "message": f"still active after {RECHECK_STALE_AFTER_MINUTES} minutes"}
         }
         stuck.save(update_fields=["status", "finished_at", "result_json"])
-    current = active.filter(started_at__gte=stale_before).first()
+    current = active.first()
     if current is not None:
         return current, False
     job_run = create_pending(
