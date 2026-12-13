@@ -117,9 +117,11 @@ def complete_google_oauth(request, *, state: str, code_verifier: str | None) -> 
     _allow_local_insecure_transport(authorization_response)
     flow.fetch_token(authorization_response=authorization_response)
 
+    from google_integration.credentials import write_token
+
     token_path = get_google_oauth_token_path()
-    token_path.parent.mkdir(parents=True, exist_ok=True)
-    token_path.write_text(flow.credentials.to_json(), encoding="utf-8")
+    # Atomic, and it clears an earlier "Google refused the token" for the status screen.
+    write_token(token_path, flow.credentials.to_json())
     return token_path
 
 

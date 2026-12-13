@@ -440,15 +440,19 @@
 - Modify: `google_integration/credentials.py` (lines 72-108)
 - Modify: `google_integration/tests/`
 
-- [ ] write failing test: an expired/revoked refresh token raises `RefreshError` out of `build_clients`
+- [x] write failing test: an expired/revoked refresh token raises `RefreshError` out of `build_clients`
       and the view returns 500
-- [ ] wrap file load and refresh; raise `GoogleIntegrationError(CATEGORY_INVALID_CONFIG, ...,
+- [x] wrap file load and refresh; raise `GoogleIntegrationError(CATEGORY_INVALID_CONFIG, ...,
       user_message="Reconnect Google")` for `RefreshError`, `TransportError` and a malformed token file
-- [ ] write the refreshed token atomically (temp file in the same directory + `os.replace`), since web,
+      Decision: `TransportError` is `CATEGORY_NETWORK` ("try again later") and does not mark the token
+      refused - Google was out of reach, reconnecting would not help
+- [x] write the refreshed token atomically (temp file in the same directory + `os.replace`), since web,
       scheduler and worker refresh it in parallel
-- [ ] make the status screen report the connection as broken in that case
-- [ ] write tests for the preflight/import views showing the message instead of 500 and for the atomic write
-- [ ] run tests - must pass before next task
+- [x] make the status screen report the connection as broken in that case
+      Via a `<token>.broken` file beside the token (shared volume, no Google call); a successful refresh
+      or a new OAuth connection removes it
+- [x] write tests for the preflight/import views showing the message instead of 500 and for the atomic write
+- [x] run tests - must pass before next task
 
 ### Task 14: One Google credential path for every caller
 

@@ -8,7 +8,9 @@ Google, not recreating the school year.
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 from pathlib import Path
 
 from admin_panel.google_oauth import (
@@ -18,7 +20,7 @@ from admin_panel.google_oauth import (
     get_google_oauth_token_path,
 )
 
-from .errors import CATEGORY_INVALID_CONFIG, GoogleIntegrationError
+from .errors import CATEGORY_INVALID_CONFIG, CATEGORY_NETWORK, GoogleIntegrationError
 
 ACCESS_MODE_PUBLIC = "public_link"
 ACCESS_MODE_OAUTH_OWNER = "oauth_owner"
@@ -30,6 +32,8 @@ ACCESS_MODES = (ACCESS_MODE_PUBLIC, ACCESS_MODE_OAUTH_OWNER, ACCESS_MODE_SERVICE
 # Everything this layer does - creating folders, copying a template, writing a monitoring
 # sheet - needs write access to both APIs.
 DEFAULT_SCOPES = (GOOGLE_DRIVE_SCOPE, GOOGLE_SHEETS_SCOPE)
+
+RECONNECT_MESSAGE = "Google больше не принимает сохранённый доступ — подключите Google заново на странице «Google»."
 
 
 def get_access_mode() -> str:
@@ -69,31 +73,92 @@ def _oauth_owner_credentials(scopes: tuple[str, ...]):
     return oauth_token_credentials(token_path, scopes)
 
 
+def broken_token_marker(token_path: Path) -> Path:
+    """A file beside the token that says Google refused it; the status screen reads it.
+
+    A file, not the database or a cache: web, worker and scheduler share the token's volume, and
+    the status screen must not call Google to find out.
+    """
+
+    token_path = Path(token_path)
+    return token_path.with_name(token_path.name + ".broken")
+
+
+def write_token(token_path: Path, content: str) -> None:
+    """Replace the token file in one step and forget any earlier refusal.
+
+    Web, worker and scheduler refresh the same token; written in place, a reader could see half
+    a file. A temporary file in the same directory and `os.replace` make the swap atomic.
+    """
+
+    token_path = Path(token_path)
+    token_path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp_name = tempfile.mkstemp(dir=token_path.parent, prefix=f".{token_path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as temp:
+            temp.write(content)
+        os.replace(temp_name, token_path)
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
+    broken_token_marker(token_path).unlink(missing_ok=True)
+
+
+def _reconnect(token_path: Path, reason: str) -> GoogleIntegrationError:
+    from django.utils import timezone
+
+    try:
+        broken_token_marker(token_path).write_text(
+            json.dumps({"at": timezone.now().isoformat(), "reason": reason[:500]}), encoding="utf-8"
+        )
+    except OSError:
+        pass
+    return GoogleIntegrationError(
+        CATEGORY_INVALID_CONFIG,
+        f"Google refused the saved OAuth token: {reason}",
+        user_message=RECONNECT_MESSAGE,
+        context={"token_path": str(token_path)},
+    )
+
+
 def oauth_token_credentials(token_path: Path, scopes: tuple[str, ...] = DEFAULT_SCOPES):
     """Credentials from one saved OAuth token, whichever account it belongs to.
 
     The environment names a single token. A job that has to act as two accounts in turn - handing
     files from one to the other - names the second token itself.
+
+    A token Google no longer accepts (revoked, expired refresh token, a broken file) raises
+    `GoogleIntegrationError` with `RECONNECT_MESSAGE`, never the library's own exception, so
+    every page shows the way out instead of a server error.
     """
 
     token_path = _require(Path(token_path), "OAuth token")
 
+    from google.auth.exceptions import RefreshError, TransportError
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
 
-    creds = Credentials.from_authorized_user_file(str(token_path), list(scopes))
+    try:
+        creds = Credentials.from_authorized_user_file(str(token_path), list(scopes))
+    except (ValueError, KeyError, OSError) as exc:  # json.JSONDecodeError is a ValueError
+        raise _reconnect(token_path, f"unreadable token file: {exc}") from exc
     if creds.valid:
         return creds
 
     if not (creds.expired and creds.refresh_token):
-        raise GoogleIntegrationError(
-            CATEGORY_INVALID_CONFIG,
-            "OAuth token is invalid and carries no refresh token. Reconnect Google.",
-        )
+        raise _reconnect(token_path, "the token is invalid and carries no refresh token")
 
-    creds.refresh(Request())
+    try:
+        creds.refresh(Request())
+    except RefreshError as exc:
+        raise _reconnect(token_path, str(exc)) from exc
+    except TransportError as exc:
+        # Google could not be reached: try again later, the token itself may be fine.
+        raise GoogleIntegrationError(
+            CATEGORY_NETWORK, f"Could not reach Google to refresh the token: {exc}"
+        ) from exc
     # Persist the refreshed access token so the next process does not repeat the round trip.
-    token_path.write_text(creds.to_json(), encoding="utf-8")
+    write_token(token_path, creds.to_json())
     return creds
 
 

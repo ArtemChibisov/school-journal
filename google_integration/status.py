@@ -16,19 +16,23 @@ from .preflight import latest_preflight
 
 
 def _token_details() -> dict:
+    from .credentials import broken_token_marker
+
     path = get_google_oauth_token_path()
     if not path.exists():
-        return {"has_refresh_token": False, "expiry": "", "error": ""}
+        return {"has_refresh_token": False, "expiry": "", "error": "", "refused": False}
+    refused = broken_token_marker(path).exists()
 
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        return {"has_refresh_token": False, "expiry": "", "error": str(exc)}
+        return {"has_refresh_token": False, "expiry": "", "error": str(exc), "refused": refused}
 
     return {
         "has_refresh_token": bool(data.get("refresh_token")),
         "expiry": str(data.get("expiry") or ""),
         "error": "",
+        "refused": refused,
     }
 
 
@@ -66,6 +70,8 @@ def get_connection_status(school_year_id: int | None = None) -> dict:
             blocker = "Файл токена повреждён. Подключите Google заново."
         elif not token["has_refresh_token"]:
             blocker = "В токене нет refresh_token. Подключите Google заново."
+        elif token["refused"]:
+            blocker = "Google больше не принимает сохранённый доступ — подключите Google заново."
         else:
             is_ready = True
     elif access["mode"] == ACCESS_MODE_SERVICE_ACCOUNT:
