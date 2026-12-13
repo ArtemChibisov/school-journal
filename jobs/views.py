@@ -10,7 +10,7 @@ import csv
 import json
 from django.views.decorators.http import require_POST
 from admin_panel.authz import permission_required_403
-from validation.job_runner import run_check_missing_data_job
+from validation.job_runner import enqueue_check_missing_data_job
 
 
 from .labels import job_type_label, labelled_job_types
@@ -347,7 +347,7 @@ def send_reminders_view(request, run_id):
 @require_POST
 @permission_required_403("jobs.run_check_missing_data", message="Доступ запрещён: нельзя запускать проверку незаполненности.")
 def run_missing_data_check_view(request):
-    job_run = run_check_missing_data_job(initiated_by=request.user if request.user.is_authenticated else None)
+    job_run = enqueue_check_missing_data_job(initiated_by=request.user if request.user.is_authenticated else None)
     return redirect("job_run_detail", run_id=job_run.id)
 
 

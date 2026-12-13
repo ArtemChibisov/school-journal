@@ -382,14 +382,19 @@
 - Modify: `validation/job_runner.py` (`run_check_missing_data_job`, `run_validation_job`)
 - Modify: `jobs/tasks.py` (registry), matching tests
 
-- [ ] write failing tests: the missing-data check, link validation and grade value check run inside the
+- [x] write failing tests: the missing-data check, link validation and grade value check run inside the
       request; the webhook runs `run_teacher_recheck_job` before answering Telegram
-- [ ] for each: create a `PENDING` run, `queue_job`, redirect to the run page (webhook: answer 200 at once)
-- [ ] leave `run_access_preflight` (`google_integration/views.py:54`) in the request if it stays a few
+- [x] for each: create a `PENDING` run, `queue_job`, redirect to the run page (webhook: answer 200 at once)
+- [x] leave `run_access_preflight` (`google_integration/views.py:54`) in the request if it stays a few
       calls; record the decision here
-- [ ] write tests for the redirects, the job results (Telegram/Google/OpenAI mocked) and a repeated
+      Decision: kept in the request. It makes one Drive or Sheets call per configured URL of the year (a
+      handful), and the page needs the answer to show it.
+- [x] runners that rewrite a claimed run's params keep the worker marker (`jobs.services.with_worker_marker`,
+      `start_run`); AI review, fill check and student reports dropped it since Task 10
+- [x] the grade-value page shows a running check and refreshes until it finishes
+- [x] write tests for the redirects, the job results (Telegram/Google/OpenAI mocked) and a repeated
       Telegram update not queuing a second recheck
-- [ ] run tests - must pass before next task
+- [x] run tests - must pass before next task
 
 ### Task 12: Make register generation recover from a half-configured copy
 

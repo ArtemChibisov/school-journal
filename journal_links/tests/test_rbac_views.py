@@ -36,7 +36,7 @@ class JournalLinksRBACViewsTests(TestCase):
         self._grant("run_validation")
         self.client.force_login(self.user)
         fake_job = JobRun(id=uuid4())
-        with patch("journal_links.views.run_validation_job", return_value=fake_job) as mocked:
+        with patch("journal_links.views.enqueue_validation_job", return_value=fake_job) as mocked:
             response = self.client.post(reverse("journal_links:run_link_validation", args=[self.link.id]))
 
         self.assertEqual(response.status_code, 302)
@@ -74,7 +74,7 @@ class JournalLinksRBACViewsTests(TestCase):
         self._grant("run_check_missing_data")
         self.client.force_login(self.user)
         fake_job = JobRun(id=uuid4())
-        with patch("journal_links.views.run_check_missing_data_job", return_value=fake_job) as mocked:
+        with patch("journal_links.views.enqueue_check_missing_data_job", return_value=fake_job) as mocked:
             response = self.client.post(reverse("journal_links:run_missing_data_check"))
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, reverse("job_run_detail", kwargs={"run_id": fake_job.id}))

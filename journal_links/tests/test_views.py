@@ -25,7 +25,7 @@ class JournalLinkViewsTests(TestCase):
 
     def test_run_link_validation_redirects_to_job_run_detail(self):
         fake_job = JobRun(id=uuid4())
-        with patch("journal_links.views.run_validation_job", return_value=fake_job) as mocked:
+        with patch("journal_links.views.enqueue_validation_job", return_value=fake_job) as mocked:
             response = self.client.post(reverse("journal_links:run_link_validation", args=[self.link.id]))
 
         self.assertEqual(response.status_code, 302)

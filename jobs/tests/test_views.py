@@ -82,7 +82,7 @@ class RunFullPipelineViewTests(TestCase):
         self.assertContains(response, "badge-queued")
         self.assertContains(response, "queued")
 
-    @patch("jobs.views.run_check_missing_data_job")
+    @patch("jobs.views.enqueue_check_missing_data_job")
     def test_post_runs_missing_data_check_and_redirects(self, mocked_runner):
         fake_job = JobRun(id=uuid.uuid4())
         mocked_runner.return_value = fake_job

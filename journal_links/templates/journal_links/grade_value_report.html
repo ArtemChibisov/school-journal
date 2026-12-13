@@ -2,6 +2,11 @@
 
 {% block page_title %}Проверка оценок{% endblock %}
 {% block page_heading %}Проверка оценок{% endblock %}
+{% block extra_head %}
+  {% if job_run.status == "pending" or job_run.status == "running" %}
+    <meta http-equiv="refresh" content="10">
+  {% endif %}
+{% endblock %}
 
 {% block page_actions %}
   <a class="btn btn-outline-secondary" href="{% url 'journal_links:list_links' %}">Классы и таблицы</a>
@@ -40,7 +45,11 @@
     </div>
   </section>
 
-  {% if job_run %}
+  {% if job_run.status == "pending" or job_run.status == "running" %}
+    <section class="alert alert-info" role="status">
+      Проверка выполняется — журналы читаются в фоне. Страница обновляется автоматически.
+    </section>
+  {% elif job_run %}
     <section class="row g-3 mb-4">
       <div class="col-12 col-md-6 col-xl-3">
         <div class="card h-100"><div class="card-body">

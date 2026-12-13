@@ -10,7 +10,7 @@ from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
 from jobs.models import JobLog, JobRun
-from jobs.services import log_step
+from jobs.services import log_step, with_worker_marker
 from jobs.tasks import queue_job
 from journal_links.models import ClassSheetLink
 from validation.job_runner import fetch_workbook_for_link
@@ -526,7 +526,7 @@ def run_descriptor_criteria_fill_check_job(
         job_run.status = JobRun.Status.RUNNING
         job_run.started_at = job_run.started_at or timezone.now()
         job_run.finished_at = None
-        job_run.params_json = params
+        job_run.params_json = with_worker_marker(job_run, params)
         job_run.result_json = {}
         job_run.save(update_fields=["status", "started_at", "finished_at", "params_json", "result_json"])
     log_step(
