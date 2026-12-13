@@ -10,7 +10,7 @@ from django.urls import reverse
 from jobs.models import JobLog, JobRun
 from journal_links.models import ClassSheetLink
 from pipeline.module_review_reports import JOB_TYPE as MODULE_JOB_TYPE
-from school_years.models import ClassGroup, SchoolModule, SchoolYear
+from school_years.models import ClassGroup, ClassRegister, SchoolModule, SchoolYear
 from pipeline.services_upload import _upload_or_update_file_with_action, upload_docx_files_to_drive_folder
 from pipeline.student_review_reports import JOB_TYPE, run_prepare_student_review_reports_job
 
@@ -207,6 +207,46 @@ class FakeDocxGenerator:
 
 
 class StudentReviewReportsJobTests(TestCase):
+    def test_a_register_is_read_from_its_own_url_not_the_legacy_link(self):
+        year = SchoolYear.objects.create(name="26/27", is_active=True)
+        module = SchoolModule.objects.create(
+            school_year=year, number=SchoolModule.Number.MODULE_1,
+            starts_on=date(2026, 9, 1), ends_on=date(2026, 10, 2),
+        )
+        group = ClassGroup.objects.create(school_year=year, class_code="4A", grade_number=4, tutor_name="T")
+        register = ClassRegister.objects.create(
+            school_year=year, module=module, class_group=group,
+            google_sheet_url=_sheet_url("module1"), status=ClassRegister.Status.CREATED,
+        )
+        self._link("4A")  # the legacy link points elsewhere
+        read: list[str] = []
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workbook = Path(tmpdir) / "journal.xlsx"
+            workbook.write_bytes(b"xlsx")
+
+            def fetch(link):
+                read.append(link.google_sheet_url)
+                return workbook
+
+            with (
+                patch("pipeline.student_review_reports.fetch_workbook_for_link", side_effect=fetch),
+                patch("pipeline.student_review_reports.upload_docx_files_to_drive_folder") as upload,
+            ):
+                upload.return_value = {"uploaded_total": 0, "uploaded_success": 0, "uploaded_failed": 0,
+                                       "uploaded_created": 0, "uploaded_updated": 0, "uploaded_files": [],
+                                       "errors": []}
+                job = run_prepare_student_review_reports_job(
+                    class_register_id=register.id,
+                    drive_folder_url=_drive_folder_url(),
+                    module_number=1,
+                    module_dates="",
+                    generator=FakeDocxGenerator({}),
+                )
+
+        self.assertEqual(read, [_sheet_url("module1")])
+        self.assertEqual(job.params_json["class_code"], "4A")
+        self.assertEqual(job.params_json["class_register_id"], register.id)
+
     def _link(self, class_code="4A"):
         return ClassSheetLink.objects.create(
             class_code=class_code,

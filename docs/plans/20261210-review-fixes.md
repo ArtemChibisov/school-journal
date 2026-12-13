@@ -292,13 +292,13 @@
 - Modify: `pipeline/student_review_reports.py` (`run_prepare_student_review_reports_job`, lines 145-158)
 - Modify: `pipeline/tests/`
 
-- [ ] write failing test: with registers for modules 1 and 2, generating module 1 reports downloads
+- [x] write failing test: with registers for modules 1 and 2, generating module 1 reports downloads
       module 2's workbook (global `ClassSheetLink`)
-- [ ] resolve each class's workbook through `ClassRegister` for the selected module and pass that to the
+- [x] resolve each class's workbook through `ClassRegister` for the selected module and pass that to the
       child job instead of a `class_sheet_link_id`; a class without a register for the module is skipped
       and reported, never filled from another module
-- [ ] write tests for both modules and for the missing-register case
-- [ ] run tests - must pass before next task
+- [x] write tests for both modules and for the missing-register case
+- [x] run tests - must pass before next task
 
 ### Task 7: Never deactivate parent contacts of a class with critical import issues
 

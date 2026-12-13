@@ -32,7 +32,7 @@ from django.utils import timezone
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
 from journal_links.models import ClassSheetLink
-from school_years.models import SchoolModule
+from school_years.models import ClassGroup, ClassRegister, SchoolModule
 from google_integration.drive import MIME_FOLDER, ensure_shared
 from google_integration.errors import GoogleIntegrationError
 from google_integration.ids import folder_url
@@ -52,6 +52,28 @@ def _class_links(class_codes: list[str] | None) -> list[ClassSheetLink]:
     if class_codes:
         queryset = queryset.filter(class_code__in=class_codes)
     return list(queryset.order_by("class_code", "id"))
+
+
+NO_REGISTER_REASON = "нет журнала этого модуля — привяжите журнал на странице журналов"
+
+
+def _module_registers(
+    module: SchoolModule, class_codes: list[str] | None
+) -> list[tuple[str, ClassRegister | None]]:
+    """Each class to build for, with the module's own register, or None when it has none.
+
+    Reports are built from the journal of the module they are for. A class with no register
+    for this module is reported as skipped, never filled from another module's journal.
+    """
+
+    groups = ClassGroup.objects.filter(school_year=module.school_year, is_active=True)
+    if class_codes:
+        groups = groups.filter(class_code__in=class_codes)
+    registers = {
+        register.class_group_id: register
+        for register in ClassRegister.objects.filter(module=module).exclude(google_sheet_url="")
+    }
+    return [(group.class_code, registers.get(group.id)) for group in groups.order_by("class_code", "id")]
 
 
 def _open_module_folder_to_the_school(drive, module: SchoolModule, folder_id: str, *, job_run) -> None:
@@ -242,7 +264,7 @@ def run_module_review_reports_job(
 
         drive, _ = build_clients()
 
-    links = _class_links(class_codes)
+    classes = _module_registers(module, class_codes)
     shared_folders: set[str] = set()
     rows: list[dict] = []
     docx_created = 0
@@ -253,18 +275,29 @@ def run_module_review_reports_job(
     classes_failed = 0
     classes_skipped = 0
 
-    for link in links:
-        target = docx_target_for_class(module, link.class_code)
+    for class_code, register in classes:
+        if register is None:
+            classes_skipped += 1
+            rows.append({"class_code": class_code, "status": "skipped", "reason": NO_REGISTER_REASON})
+            log_step(
+                job_run=job_run,
+                level=JobLog.Level.WARNING,
+                message="Class skipped for review reports: no register for this module",
+                context={"class_code": class_code},
+            )
+            continue
+
+        target = docx_target_for_class(module, class_code)
         if not target.is_ready:
             classes_skipped += 1
             rows.append(
-                {"class_code": link.class_code, "status": "skipped", "reason": target.missing}
+                {"class_code": class_code, "status": "skipped", "reason": target.missing}
             )
             log_step(
                 job_run=job_run,
                 level=JobLog.Level.WARNING,
                 message="Class skipped for review reports",
-                context={"class_code": link.class_code, "reason": target.missing},
+                context={"class_code": class_code, "reason": target.missing},
             )
             continue
 
@@ -275,18 +308,18 @@ def run_module_review_reports_job(
                 drive,
                 root_folder_url=target.docx_folder_url,
                 module=module,
-                class_code=link.class_code,
+                class_code=class_code,
             )
         except GoogleIntegrationError as exc:
             classes_skipped += 1
             rows.append(
-                {"class_code": link.class_code, "status": "skipped", "reason": exc.user_message}
+                {"class_code": class_code, "status": "skipped", "reason": exc.user_message}
             )
             log_step(
                 job_run=job_run,
                 level=JobLog.Level.ERROR,
                 message="Could not open the report folder",
-                context={"class_code": link.class_code, "reason": exc.technical_message},
+                context={"class_code": class_code, "reason": exc.technical_message},
             )
             continue
 
@@ -298,12 +331,12 @@ def run_module_review_reports_job(
             )
 
         child = run_prepare_student_review_reports_job(
-            class_sheet_link_id=link.id,
+            class_register_id=register.id,
             drive_folder_url=folder_url(folders.class_folder_id),
             module_number=target.module_number,
             module_dates=target.module_dates,
             school_year=target.school_year,
-            assistant_principal=principal_name_for_class(module.school_year, link.class_code),
+            assistant_principal=principal_name_for_class(module.school_year, class_code),
             initiated_by=initiated_by,
             generator=generator,
         )
@@ -319,7 +352,7 @@ def run_module_review_reports_job(
             classes_failed += 1
 
         row = {
-            "class_code": link.class_code,
+            "class_code": class_code,
             "status": child.status,
             "docx_created": created,
             "uploaded_success": uploaded,
@@ -338,7 +371,7 @@ def run_module_review_reports_job(
                 drive,
                 folders.class_folder_id,
                 built,
-                class_code=link.class_code,
+                class_code=class_code,
                 job_run=job_run,
             )
             if leftovers:
@@ -353,7 +386,7 @@ def run_module_review_reports_job(
 
     job_run.result_json = {
         "summary": {
-            "classes_total": len(links),
+            "classes_total": len(classes),
             "classes_done": classes_done,
             "classes_failed": classes_failed,
             "classes_skipped": classes_skipped,
@@ -367,7 +400,7 @@ def run_module_review_reports_job(
         "classes": rows,
     }
 
-    if not links:
+    if not classes:
         job_run.status = JobRun.Status.FAILED
     elif classes_failed or classes_skipped:
         job_run.status = JobRun.Status.PARTIAL

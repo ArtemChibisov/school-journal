@@ -8,7 +8,7 @@ from google_integration.fakes import FakeDriveClient
 from jobs.models import JobLog, JobRun
 from journal_links.models import ClassSheetLink
 from pipeline.module_review_reports import JOB_TYPE, run_module_review_reports_job
-from school_years.models import ClassGroup, SchoolModule, SchoolYear
+from school_years.models import ClassGroup, ClassRegister, SchoolModule, SchoolYear
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 JUNIOR_FOLDER = "https://drive.google.com/drive/folders/junior0303030303"
@@ -38,18 +38,29 @@ class ModuleReviewReportsTests(TestCase):
         self.module.docx_folder_4_11_url = f"https://drive.google.com/drive/folders/{self.senior_root}"
         self.module.save()
 
-    def _class(self, class_code, grade_number):
-        ClassGroup.objects.create(
+    def _class(self, class_code, grade_number, *, register=True):
+        group = ClassGroup.objects.create(
             school_year=self.year,
             class_code=class_code,
             grade_number=grade_number,
             tutor_name="Тьютор",
         )
+        if register:
+            self._register(self.module, group, _sheet_url(class_code.lower()))
         return ClassSheetLink.objects.create(
             class_code=class_code,
             subject_name="",
             google_sheet_url=_sheet_url(class_code.lower()),
             is_active=True,
+        )
+
+    def _register(self, module, group, url):
+        return ClassRegister.objects.create(
+            school_year=self.year,
+            module=module,
+            class_group=group,
+            google_sheet_url=url,
+            status=ClassRegister.Status.CREATED,
         )
 
     def _child(self, status=JobRun.Status.SUCCESS, docx=3, uploaded=3, files=None):
@@ -82,6 +93,40 @@ class ModuleReviewReportsTests(TestCase):
             side_effect=runner or self._child(),
         ):
             return run_module_review_reports_job(module=self.module, drive=self.drive, **kwargs)
+
+    def test_reports_read_the_register_of_the_module_they_are_for(self):
+        """The legacy link points at whichever register was attached last; that may be module 2's."""
+
+        link = self._class("2А", 2)
+        group = ClassGroup.objects.get(class_code="2А")
+        module_2 = SchoolModule.objects.create(
+            school_year=self.year,
+            number=SchoolModule.Number.MODULE_2,
+            starts_on=date(2026, 10, 5),
+            ends_on=date(2026, 12, 18),
+        )
+        self._register(module_2, group, _sheet_url("module2"))
+        link.google_sheet_url = _sheet_url("module2")
+        link.save()
+        module_1_register = ClassRegister.objects.get(module=self.module, class_group=group)
+
+        self._run()
+
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0].get("class_register_id"), module_1_register.id)
+        self.assertNotIn("class_sheet_link_id", self.calls[0])
+
+    def test_a_class_without_a_register_for_the_module_is_skipped_and_reported(self):
+        self._class("2А", 2)
+        self._class("2Б", 2, register=False)
+
+        job_run = self._run()
+
+        self.assertEqual(len(self.calls), 1)
+        skipped = [row for row in job_run.result_json["classes"] if row["class_code"] == "2Б"]
+        self.assertEqual(skipped[0]["status"], "skipped")
+        self.assertIn("журнал", skipped[0]["reason"])
+        self.assertEqual(job_run.result_json["summary"]["classes_skipped"], 1)
 
     def test_every_class_is_built_in_one_run(self):
         self._class("2А", 2)
@@ -318,15 +363,18 @@ class ModuleReviewReportsTests(TestCase):
         skipped = [row for row in job_run.result_json["classes"] if row["status"] == "skipped"]
         self.assertIn("0-3", skipped[0]["reason"])
 
-    def test_a_class_missing_from_the_roster_is_skipped_by_name(self):
+    def test_a_journal_link_for_a_class_missing_from_the_roster_builds_nothing(self):
+        """Classes come from the roster and their module registers, not from legacy links."""
+
         ClassSheetLink.objects.create(
             class_code="9Z", subject_name="", google_sheet_url=_sheet_url("zz"), is_active=True
         )
 
         job_run = self._run()
 
-        self.assertEqual(job_run.result_json["summary"]["classes_skipped"], 1)
-        self.assertIn("9Z", job_run.result_json["classes"][0]["reason"])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(job_run.result_json["summary"]["classes_total"], 0)
+        self.assertEqual(job_run.status, JobRun.Status.FAILED)
 
     def test_a_failed_class_does_not_stop_the_others(self):
         self._class("2А", 2)
