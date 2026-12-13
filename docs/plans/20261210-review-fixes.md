@@ -240,19 +240,21 @@
 - Modify: `pipeline/parent_reports.py` (send loop around lines 343-394, `_already_sent`)
 - Modify: `pipeline/tests/`, `notifications/tests/`
 
-- [ ] write failing test: with a PENDING claim already present for a family (the second runner,
+- [x] write failing test: with a PENDING claim already present for a family (the second runner,
       simulated), the runner still sends that family's letter
-- [ ] add `Status.PENDING` and the partial unique constraint on `payload_hash` for
+- [x] add `Status.PENDING` and the partial unique constraint on `payload_hash` for
       `channel="email", status="pending"` (no data migration: there are no pending rows today)
-- [ ] replace check-then-insert with: claim in a savepoint (`IntegrityError` -> skip) -> unless `resend`,
+- [x] replace check-then-insert with: claim in a savepoint (`IntegrityError` -> skip) -> unless `resend`,
       skip and delete the claim when a SENT row exists for the key -> SMTP -> update the claim to `SENT`;
       to `ERROR` with the message on SMTP failure
-- [ ] test-address runs claim the real family's key too and move the claim to `SKIPPED` after sending to
+- [x] test-address runs claim the real family's key too and move the claim to `SKIPPED` after sending to
       the test address (`parent_reports.py:384-394`), which releases it
-- [ ] `resend=True` skips only keys already `SENT` in the same `job_run` (a redelivered resend run)
-- [ ] write tests for claim, skip on existing claim, skip on existing SENT, SMTP failure -> `ERROR`,
+- [x] `resend=True` skips only keys already `SENT` in the same `job_run` (a redelivered resend run)
+- [x] a send run marked abandoned (Task 3) moves its PENDING claims to `ERROR`, so a crash does not block
+      those families forever; at most the one in-flight letter can go out twice
+- [x] write tests for claim, skip on existing claim, skip on existing SENT, SMTP failure -> `ERROR`,
       test address -> `SKIPPED`, resend, and Telegram events with repeated hashes still being created
-- [ ] run tests - must pass before next task
+- [x] run tests - must pass before next task
 
 ### Task 5: Rebuild the parent-reports form from the displayed run
 
