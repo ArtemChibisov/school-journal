@@ -1,18 +1,17 @@
 from __future__ import annotations
 
 import re
-import threading
 from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile
 
-from django.db import close_old_connections
 from django.utils import timezone
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
+from jobs.tasks import queue_job
 from journal_links.models import ClassSheetLink
 from validation.job_runner import fetch_workbook_for_link
 
@@ -450,51 +449,51 @@ def enqueue_descriptor_criteria_fill_check_job(
         message="Descriptor/criteria fill check queued",
         context=params,
     )
-    thread = threading.Thread(
-        target=_run_descriptor_criteria_fill_check_thread,
-        args=(str(job_run.id), class_code, all_active, trigger, schedule_id, interval_minutes),
-        daemon=True,
-    )
-    thread.start()
+    queue_job(job_run)
     return job_run
 
 
-def _run_descriptor_criteria_fill_check_thread(
-    job_run_id: str,
-    class_code: str | None,
-    all_active: bool,
-    trigger: str,
-    schedule_id: int | None,
-    interval_minutes: int | None,
-) -> None:
-    close_old_connections()
+def run_queued_job(job_run: JobRun) -> JobRun:
+    """Adapter for `jobs.tasks.run_job`, rebuilt from the run's params.
+
+    A failure is recorded in this job's own result shape, which its page reads, and not raised.
+    A scheduled run also tells its schedule when it finished.
+    """
+
+    params = job_run.params_json or {}
     try:
-        job_run = JobRun.objects.get(id=job_run_id)
-        run_descriptor_criteria_fill_check_job(
-            class_code=class_code,
-            all_active=all_active,
+        job_run = run_descriptor_criteria_fill_check_job(
+            class_code=params.get("class_code"),
+            all_active=bool(params.get("all_active", True)),
             job_run=job_run,
-            trigger=trigger,
-            schedule_id=schedule_id,
-            interval_minutes=interval_minutes,
+            trigger=str(params.get("trigger") or "manual"),
+            schedule_id=params.get("schedule_id"),
+            interval_minutes=params.get("interval_minutes"),
         )
     except Exception as exc:  # noqa: BLE001
-        try:
-            job_run = JobRun.objects.get(id=job_run_id)
-            job_run.status = JobRun.Status.FAILED
-            job_run.finished_at = timezone.now()
-            job_run.result_json = {"summary": {}, "rows": [], "tables": [], "error": str(exc)}
-            job_run.save(update_fields=["status", "finished_at", "result_json"])
-            log_step(
-                job_run=job_run,
-                level=JobLog.Level.ERROR,
-                message="Descriptor/criteria fill check background worker failed",
-                context={"reason": str(exc)},
-            )
-        except Exception:
-            pass
-    finally:
-        close_old_connections()
+        job_run.refresh_from_db()
+        job_run.status = JobRun.Status.FAILED
+        job_run.finished_at = timezone.now()
+        job_run.result_json = {"summary": {}, "rows": [], "tables": [], "error": str(exc)}
+        job_run.save(update_fields=["status", "finished_at", "result_json"])
+        log_step(
+            job_run=job_run,
+            level=JobLog.Level.ERROR,
+            message="Descriptor/criteria fill check background worker failed",
+            context={"reason": str(exc)},
+        )
+    if params.get("trigger") == "scheduled":
+        _record_scheduled_finish(job_run)
+    return job_run
+
+
+def _record_scheduled_finish(job_run: JobRun) -> None:
+    from journal_links.models import DescriptorCriteriaCheckSchedule
+
+    schedule = DescriptorCriteriaCheckSchedule.load()
+    schedule.last_finished_at = job_run.finished_at or timezone.now()
+    schedule.last_job_run = job_run
+    schedule.save(update_fields=["last_finished_at", "last_job_run", "updated_at"])
 
 
 def run_descriptor_criteria_fill_check_job(

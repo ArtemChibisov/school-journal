@@ -114,8 +114,12 @@ services:
       GOOGLE_OAUTH_CLIENT_SECRET_PATH: /app/creds/google/client_secret.json
       GOOGLE_OAUTH_TOKEN_PATH: /app/creds/google/rt.json
       GOOGLE_SERVICE_ACCOUNT_JSON_PATH: /app/creds/service_account.json
+      # The scheduler only queues the check; the worker runs it.
+      CELERY_BROKER_URL: redis://redis:6379/0
     depends_on:
       web:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     volumes:
       - static_data:/app/staticfiles

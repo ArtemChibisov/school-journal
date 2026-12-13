@@ -4,13 +4,15 @@ import logging
 from collections.abc import Callable
 from datetime import timedelta
 
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
+from jobs.tasks import queue_job
 from journal_links.models import DescriptorCriteriaCheckSchedule
-from validation.descriptor_criteria_fill import JOB_TYPE, run_descriptor_criteria_fill_check_job
+from validation.descriptor_criteria_fill import JOB_TYPE
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +21,6 @@ OVERLAP_RETRY_MINUTES = 5
 ACTIVE_JOB_STATUSES = [JobRun.Status.PENDING, JobRun.Status.RUNNING]
 DEFAULT_ACTIVE_JOB_TIMEOUT_MINUTES = 120
 
-
-DescriptorCriteriaRunner = Callable[..., JobRun]
 
 
 def _next_run_after(base_time, interval_minutes: int):
@@ -92,8 +92,16 @@ def _mark_stale_active_descriptor_criteria_jobs(*, now, timeout_minutes: int) ->
 def run_due_descriptor_criteria_schedule(
     *,
     now=None,
-    runner: DescriptorCriteriaRunner = run_descriptor_criteria_fill_check_job,
+    queue: Callable[[JobRun], None] = queue_job,
 ) -> JobRun | None:
+    """Queue the scheduled check when it is due; the worker runs it.
+
+    The next run is counted from this start, not from when the check finishes: the scheduler no
+    longer waits for it. A check that is still going when the next one is due is caught by the
+    overlap retry below, and one stuck for longer than the timeout is failed by the sweep - the
+    only sweep that also fails a run left PENDING by a lost queue message.
+    """
+
     now = now or timezone.now()
     schedule = DescriptorCriteriaCheckSchedule.load()
     logger.info("Scheduler tick")
@@ -123,68 +131,24 @@ def run_due_descriptor_criteria_schedule(
         return None
 
     params = _scheduled_params(schedule)
-    job_run = JobRun.objects.create(
-        job_type=JOB_TYPE,
-        status=JobRun.Status.PENDING,
-        started_at=now,
-        params_json=params,
-    )
-    schedule.last_started_at = now
-    schedule.last_job_run = job_run
-    schedule.save(update_fields=["last_started_at", "last_job_run", "updated_at"])
-
-    log_step(
-        job_run=job_run,
-        level=JobLog.Level.INFO,
-        message="Scheduled check started",
-        context=params,
-    )
-    logger.info("Scheduled check started", extra={"job_run_id": str(job_run.id)})
-
-    try:
-        job_run = runner(
-            class_code=None,
-            all_active=True,
-            job_run=job_run,
-            trigger="scheduled",
-            schedule_id=schedule.id,
-            interval_minutes=schedule.interval_minutes,
+    with transaction.atomic():
+        job_run = JobRun.objects.create(
+            job_type=JOB_TYPE,
+            status=JobRun.Status.PENDING,
+            started_at=now,
+            params_json=params,
         )
-    except Exception as exc:  # noqa: BLE001
-        job_run.status = JobRun.Status.FAILED
-        job_run.finished_at = timezone.now()
-        job_run.result_json = {
-            "summary": {},
-            "rows": [],
-            "tables": [],
-            "error": str(exc),
-            "report": {"status": "skipped", "reason": "scheduler_runner_failed"},
-        }
-        job_run.save(update_fields=["status", "finished_at", "result_json"])
+        schedule.last_started_at = now
+        schedule.last_job_run = job_run
+        schedule.next_run_at = _next_run_after(now, schedule.interval_minutes)
+        schedule.save(update_fields=["last_started_at", "last_job_run", "next_run_at", "updated_at"])
         log_step(
             job_run=job_run,
-            level=JobLog.Level.ERROR,
-            message="Scheduled check failed",
-            context={"reason": str(exc), **params},
+            level=JobLog.Level.INFO,
+            message="Scheduled check queued",
+            context=params,
         )
-        logger.exception("Scheduled check failed", extra={"job_run_id": str(job_run.id)})
-    else:
-        if job_run.status == JobRun.Status.FAILED:
-            message = "Scheduled check failed"
-            level = JobLog.Level.ERROR
-        else:
-            message = "Scheduled check finished"
-            level = JobLog.Level.INFO
-        log_step(
-            job_run=job_run,
-            level=level,
-            message=message,
-            context={"status": job_run.status, **params},
-        )
-        logger.info(message, extra={"job_run_id": str(job_run.id), "status": job_run.status})
+        queue(job_run)
 
-    schedule.last_finished_at = job_run.finished_at or timezone.now()
-    schedule.next_run_at = _next_run_after(schedule.last_finished_at, schedule.interval_minutes)
-    schedule.last_job_run = job_run
-    schedule.save(update_fields=["last_finished_at", "next_run_at", "last_job_run", "updated_at"])
+    logger.info("Scheduled check queued", extra={"job_run_id": str(job_run.id)})
     return job_run

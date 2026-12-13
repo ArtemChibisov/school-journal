@@ -363,14 +363,16 @@
 - Modify: `validation/descriptor_criteria_scheduler.py`
 - Modify: `jobs/tasks.py` (registry), matching tests
 
-- [ ] write failing tests per module asserting the job is queued, not run in a thread
-- [ ] add an adapter per job (keeping each job's own meaning of an empty class list) and replace
+- [x] write failing tests per module asserting the job is queued, not run in a thread
+- [x] add an adapter per job (keeping each job's own meaning of an empty class list) and replace
       `threading.Thread(...)` with `queue_job`; remove now-unused `close_old_connections` wrappers
-- [ ] scheduler: create the run and queue it instead of running it inline; compute `next_run_at` from
+- [x] scheduler: create the run and queue it instead of running it inline; compute `next_run_at` from
       the start time and rely on its existing overlap retry; keep its timeout sweep, which is the only one
       that also fails stale `PENDING` runs
-- [ ] write tests for each job's success and failure path through `run_job` and for the scheduler timing
-- [ ] run tests - must pass before next task
+- [x] write tests for each job's success and failure path through `run_job` and for the scheduler timing
+- [x] AI review, fill check and student reports keep their own failure result shape (their pages read it);
+      a scheduled check records `last_finished_at` from the worker; the scheduler container gets the broker URL
+- [x] run tests - must pass before next task
 
 ### Task 11: Take long Google and OpenAI work out of HTTP requests
 

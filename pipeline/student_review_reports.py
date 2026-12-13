@@ -3,15 +3,14 @@ from __future__ import annotations
 import re
 import shutil
 import tempfile
-import threading
 from pathlib import Path
 from typing import Any
 
-from django.db import close_old_connections
 from django.utils import timezone
 
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
+from jobs.tasks import queue_job
 from journal_links.models import ClassSheetLink
 from school_years.models import ClassRegister
 from pipeline.legacy_docx import LegacyDocxGenerator
@@ -105,22 +104,21 @@ def enqueue_prepare_student_review_reports_job(
         initiated_by=initiated_by,
     )
     log_step(job_run=job_run, level=JobLog.Level.INFO, message="Student review DOCX reports queued", context=params)
-    thread = threading.Thread(
-        target=_run_prepare_student_review_reports_thread,
-        args=(str(job_run.id),),
-        daemon=True,
-    )
-    thread.start()
+    queue_job(job_run)
     return job_run
 
 
-def _run_prepare_student_review_reports_thread(job_run_id: str) -> None:
-    close_old_connections()
+def run_queued_job(job_run: JobRun) -> JobRun:
+    """Adapter for `jobs.tasks.run_job`, rebuilt from the run's params.
+
+    A failure is recorded in this job's own result shape, which its page reads, and not raised.
+    """
+
+    params = job_run.params_json or {}
     try:
-        job_run = JobRun.objects.get(id=job_run_id)
-        params = job_run.params_json or {}
-        run_prepare_student_review_reports_job(
-            class_sheet_link_id=int(params["class_sheet_link_id"]),
+        return run_prepare_student_review_reports_job(
+            class_sheet_link_id=params.get("class_sheet_link_id"),
+            class_register_id=params.get("class_register_id"),
             drive_folder_url=str(params["drive_folder_url"]),
             module_number=int(params["module_number"]),
             module_dates=str(params.get("module_dates") or ""),
@@ -130,17 +128,13 @@ def _run_prepare_student_review_reports_thread(job_run_id: str) -> None:
             job_run=job_run,
         )
     except Exception as exc:  # noqa: BLE001
-        try:
-            job_run = JobRun.objects.get(id=job_run_id)
-            job_run.status = JobRun.Status.FAILED
-            job_run.finished_at = timezone.now()
-            job_run.result_json = {"error": str(exc), "summary": {}}
-            job_run.save(update_fields=["status", "finished_at", "result_json"])
-            log_step(job_run=job_run, level=JobLog.Level.ERROR, message="Student review DOCX reports failed", context={"error": str(exc)})
-        except Exception:
-            pass
-    finally:
-        close_old_connections()
+        job_run.refresh_from_db()
+        job_run.status = JobRun.Status.FAILED
+        job_run.finished_at = timezone.now()
+        job_run.result_json = {"error": str(exc), "summary": {}}
+        job_run.save(update_fields=["status", "finished_at", "result_json"])
+        log_step(job_run=job_run, level=JobLog.Level.ERROR, message="Student review DOCX reports failed", context={"error": str(exc)})
+        return job_run
 
 
 def _journal(*, class_sheet_link_id: int | None, class_register_id: int | None) -> ClassSheetLink:

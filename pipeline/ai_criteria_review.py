@@ -4,18 +4,17 @@ import json
 import logging
 import os
 import re
-import threading
 from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile
 
-from django.db import close_old_connections
 from django.utils import timezone
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
+from jobs.tasks import queue_job
 from journal_links.models import ClassSheetLink
 from pipeline.models import ValidCriterionTemplate, normalize_criterion_name
 from pipeline.services import _get_openai_client
@@ -401,32 +400,31 @@ def enqueue_ai_criteria_class_review_job(
         initiated_by=initiated_by,
     )
     log_step(job_run=job_run, level=JobLog.Level.INFO, message="AI criteria review queued", context=params)
-    thread = threading.Thread(
-        target=_run_ai_criteria_class_review_thread,
-        args=(str(job_run.id), class_code, all_active),
-        daemon=True,
-    )
-    thread.start()
+    queue_job(job_run)
     return job_run
 
 
-def _run_ai_criteria_class_review_thread(job_run_id: str, class_code: str | None, all_active: bool) -> None:
-    close_old_connections()
+def run_queued_job(job_run: JobRun) -> JobRun:
+    """Adapter for `jobs.tasks.run_job`, rebuilt from the run's params.
+
+    A failure is recorded in this job's own result shape, which its page reads, and not raised.
+    """
+
+    params = job_run.params_json or {}
     try:
-        job_run = JobRun.objects.get(id=job_run_id)
-        run_ai_criteria_class_review_job(class_code=class_code, all_active=all_active, job_run=job_run)
+        return run_ai_criteria_class_review_job(
+            class_code=params.get("class_code"),
+            all_active=bool(params.get("all_active", True)),
+            job_run=job_run,
+        )
     except Exception as exc:  # noqa: BLE001
-        try:
-            job_run = JobRun.objects.get(id=job_run_id)
-            job_run.status = JobRun.Status.FAILED
-            job_run.finished_at = timezone.now()
-            job_run.result_json = {"summary": {}, "rows": [], "tables": [], "error": str(exc)}
-            job_run.save(update_fields=["status", "finished_at", "result_json"])
-            log_step(job_run=job_run, level=JobLog.Level.ERROR, message="AI criteria review background worker failed", context={"reason": str(exc)})
-        except Exception:
-            pass
-    finally:
-        close_old_connections()
+        job_run.refresh_from_db()
+        job_run.status = JobRun.Status.FAILED
+        job_run.finished_at = timezone.now()
+        job_run.result_json = {"summary": {}, "rows": [], "tables": [], "error": str(exc)}
+        job_run.save(update_fields=["status", "finished_at", "result_json"])
+        log_step(job_run=job_run, level=JobLog.Level.ERROR, message="AI criteria review background worker failed", context={"reason": str(exc)})
+        return job_run
 
 
 def run_ai_criteria_class_review_job(
