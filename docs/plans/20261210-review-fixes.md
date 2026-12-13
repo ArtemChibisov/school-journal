@@ -402,12 +402,14 @@
 - Modify: `school_years/register_generation.py` (around lines 211-215)
 - Modify: `school_years/tests/`
 
-- [ ] write failing test: a Sheets error after `drive.copy_file` leaves a copy that the next attempt
+- [x] write failing test: a Sheets error after `drive.copy_file` leaves a copy that the next attempt
       reports as `exists` and never completes or attaches
-- [ ] on failure after the copy, delete it with the Drive client's existing `trash_file`; before
+- [x] on failure after the copy, delete it with the Drive client's existing `trash_file`; before
       copying, look for and trash a leftover copy that was never attached (covers a killed worker)
-- [ ] write tests for the failure cleanup, the leftover cleanup and the normal path
-- [ ] run tests - must pass before next task
+      A leftover is an existing file with the prototype sheet still in it and no register for the class;
+      a finished journal (no prototype) is never trashed, it may hold teachers' work
+- [x] write tests for the failure cleanup, the leftover cleanup and the normal path
+- [x] run tests - must pass before next task
 
 ### Task 13: Turn Google token refresh failures into "Reconnect Google"
 
