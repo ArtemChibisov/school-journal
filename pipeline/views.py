@@ -255,6 +255,23 @@ def ai_criteria_report_target(request):
     )
 
 
+def _parent_reports_initial(job_run: JobRun | None) -> dict:
+    """The form values a run was started with; runs from before they were stored keep the module."""
+
+    params = job_run.params_json if job_run and isinstance(job_run.params_json, dict) else {}
+    initial: dict = {}
+    if params.get("module_id"):
+        initial["module"] = params["module_id"]
+    if "selected_class_codes" in params:
+        initial.update(
+            class_codes=list(params.get("selected_class_codes") or []),
+            parallels=[str(number) for number in params.get("parallels") or []],
+            test_address=params.get("test_address") or "",
+            resend=bool(params.get("resend")),
+        )
+    return initial
+
+
 @login_required
 @permission_required_403("jobs.view_jobrun", message="Доступ запрещён: нет прав на просмотр рассылки.")
 def parent_reports(request):
@@ -308,7 +325,7 @@ def parent_reports(request):
                 messages.success(request, notice)
                 return redirect(f"{reverse('pipeline:parent_reports')}?run_id={job_run.id}")
     else:
-        form = ParentReportsForm()
+        form = None
 
     requested = _parse_non_empty(request.GET.get("run_id"))
     if requested:
@@ -319,6 +336,10 @@ def parent_reports(request):
             .order_by("-started_at", "-id")
             .first()
         )
+    if form is None:
+        # "Send selected" posts this form together with the ticked rows of the run below, so it
+        # must describe that run: its module, its classes, its test address.
+        form = ParentReportsForm(initial=_parent_reports_initial(job_run))
 
     result = job_run.result_json if job_run and isinstance(job_run.result_json, dict) else {}
     params = job_run.params_json if job_run and isinstance(job_run.params_json, dict) else {}
