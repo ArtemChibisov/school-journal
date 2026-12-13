@@ -917,3 +917,27 @@ class ParentReportsPageTests(TestCase):
 
         self.assertEqual(page.context["form"]["class_codes"].value(), ["2а"])
         self.assertContains(page, 'value="2а"')
+
+    def test_letters_that_may_or_may_not_have_gone_are_listed_on_the_run(self):
+        from jobs.tasks import INTERRUPTED_CLAIM
+
+        job_run = self._run(JOB_TYPE_SEND, module_id=self.module.pk, class_codes=["2А"])
+        job_run.status = JobRun.Status.FAILED
+        job_run.save()
+        for student, message in (
+            ("Мария Иванова", INTERRUPTED_CLAIM),
+            ("Анна Белова", "SMTP down"),
+        ):
+            NotificationEvent.objects.create(
+                job_run=job_run,
+                teacher_name=student,
+                channel=NotificationEvent.Channel.EMAIL,
+                status=NotificationEvent.Status.ERROR,
+                payload_hash=student,
+                error_message=message,
+            )
+
+        response = self.client.get(self.url, {"run_id": job_run.id})
+
+        self.assertEqual(response.context["unconfirmed"], ["Мария Иванова"])
+        self.assertContains(response, "могли уйти, а могли и нет")

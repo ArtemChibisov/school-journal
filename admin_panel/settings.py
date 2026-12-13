@@ -213,6 +213,21 @@ EMAIL_SEND_PAUSE_SECONDS = float(env_text("SMTP_SEND_PAUSE", "2") or 2)
 # taken as abandoned (its worker died) and no longer blocks a new one.
 PARENT_SEND_ACTIVE_TIMEOUT_MINUTES = int(env_text("PARENT_SEND_ACTIVE_TIMEOUT_MINUTES", "360") or 360)
 
+# Celery (admin_panel/celery.py). Long jobs run in the `worker` container. Without a broker in
+# DEBUG they run eagerly, inside the request, so a local run needs no Redis.
+_CELERY_BROKER = env_text("CELERY_BROKER_URL")
+CELERY_BROKER_URL = _CELERY_BROKER or "redis://redis:6379/0"
+CELERY_TASK_ALWAYS_EAGER = env_bool("CELERY_TASK_ALWAYS_EAGER", DEBUG and not _CELERY_BROKER)
+CELERY_TASK_IGNORE_RESULT = True
+# A message is acknowledged after the task finishes, so a worker that dies mid-job leaves it to be
+# redelivered; run_job then finds the run no longer PENDING and does nothing.
+CELERY_TASK_ACKS_LATE = True
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+# Redis redelivers an unacknowledged message after this long. It must be longer than the
+# longest job (a whole-school mailing), or a job still running would be delivered twice.
+CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 6 * 3600}
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_BOT_USERNAME = os.getenv("TELEGRAM_BOT_USERNAME", "")
 # Telegram sends this back in the X-Telegram-Bot-Api-Secret-Token header of every webhook call;
