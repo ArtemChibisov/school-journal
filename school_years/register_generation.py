@@ -209,12 +209,50 @@ def generate_for_class(
 
     # Готовый журнал не трогаем: в нём уже может быть работа учителей.
     existing = drive.find_child(folder_id, name, mime_type=MIME_SPREADSHEET)
-    if existing:
+    if existing and not _unfinished_leftover(existing, module, class_group, sheets=sheets):
         return ClassResult(class_code, "exists", "Журнал уже создан", existing.get("webViewLink", ""))
+    if existing:
+        # Копия, которую прошлая попытка не довела до конца (упал воркер): в корзину, и заново.
+        drive.trash_file(existing["id"])
 
     created = drive.copy_file(
         extract_spreadsheet_id(template), parent_id=folder_id, name=name
     )
+    try:
+        return _complete_copy(created, module, class_group, subjects, sheets=sheets)
+    except Exception:
+        # Недоделанная копия иначе осталась бы в папке, и следующая попытка сочла бы её готовым
+        # журналом. Корзина Drive, не удаление: файл можно вернуть. Если и корзина не удалась,
+        # копию уберёт следующая попытка: в ней остался лист-образец.
+        from google_integration.errors import GoogleIntegrationError
+
+        try:
+            drive.trash_file(created["id"])
+        except GoogleIntegrationError:
+            pass
+        raise
+
+
+def _unfinished_leftover(existing: dict, module: SchoolModule, class_group: ClassGroup, *, sheets) -> bool:
+    """A copy a previous attempt never finished: still has the prototype sheet, attached to nothing.
+
+    Generation removes the prototype last and attaches right after, so a journal without it, or
+    one the system knows, is finished - maybe by hand - and must not be touched.
+    """
+
+    from google_integration.errors import GoogleIntegrationError
+
+    if ClassRegister.objects.filter(module=module, class_group=class_group).exclude(google_file_id="").exists():
+        return False
+    try:
+        titles = sheets.get_sheet_titles(existing["id"])
+    except GoogleIntegrationError:
+        return False
+    return PROTOTYPE_SHEET in titles
+
+
+def _complete_copy(created: dict, module: SchoolModule, class_group: ClassGroup, subjects, *, sheets) -> ClassResult:
+    class_code = class_group.class_code
     spreadsheet_id = created["id"]
 
     students = students_of(class_group)

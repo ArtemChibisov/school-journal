@@ -13,6 +13,7 @@ from jobs.models import JobRun
 from google_integration.fakes import FakeDriveClient, FakeSheetsClient
 from school_years.models import (
     ClassGroup,
+    ClassRegister,
     SchoolModule,
     SchoolYear,
     SubjectTeacher,
@@ -387,6 +388,92 @@ class GenerateTests(TestCase):
 
         self.assertEqual(result.status, "exists")
         self.assertEqual(len(self.drive.files), before)
+
+
+    # -- восстановление после сбоя ----------------------------------------------------------
+
+    def _fail_sheets_once(self):
+        from google_integration.errors import CATEGORY_RATE_LIMITED, GoogleIntegrationError
+
+        original = self.sheets.duplicate_sheet
+        state = {"failed": False}
+
+        def duplicate(spreadsheet_id, source_title, new_title):
+            if not state["failed"]:
+                state["failed"] = True
+                raise GoogleIntegrationError(CATEGORY_RATE_LIMITED, "Sheets said slow down")
+            return original(spreadsheet_id, source_title, new_title)
+
+        self.sheets.duplicate_sheet = duplicate
+
+    def _live_copies(self, class_code):
+        name = register_name(self.module, class_code)
+        return [f for f in self.drive.files.values() if f["name"] == name and not f["trashed"]]
+
+    def test_a_copy_left_half_made_by_a_sheets_error_is_thrown_away(self):
+        from google_integration.errors import GoogleIntegrationError
+
+        group = self._class("2Б", 2)
+        self._subject(group, "Математика")
+        self._prepare_copy("juniortemplate01")
+        self._fail_sheets_once()
+
+        with self.assertRaises(GoogleIntegrationError):
+            self._generate(group)
+
+        self.assertEqual(self._live_copies("2Б"), [])
+
+    def test_the_next_attempt_after_a_failure_creates_and_attaches_the_journal(self):
+        """Before the fix the half-made copy was reported as «exists» for ever and never attached."""
+
+        from google_integration.errors import GoogleIntegrationError
+
+        group = self._class("2Б", 2)
+        self._subject(group, "Математика")
+        self._prepare_copy("juniortemplate01")
+        self._fail_sheets_once()
+        with self.assertRaises(GoogleIntegrationError):
+            self._generate(group)
+
+        result = self._generate(group)
+
+        self.assertEqual(result.status, "created")
+        self.assertEqual(len(self._live_copies("2Б")), 1)
+        self.assertTrue(ClassRegister.objects.filter(module=self.module, class_group=group).exists())
+
+    def test_a_leftover_copy_a_killed_worker_never_finished_is_replaced(self):
+        """Nothing cleaned it up: the worker died. It still has the prototype sheet and no register."""
+
+        group = self._class("2Б", 2)
+        self._subject(group, "Математика")
+        module_folder = self.drive.add_folder("1 модуль/module", parent_id=self.junior_folder)
+        leftover = self.drive.add_file(
+            register_name(self.module, "2Б"), parent_id=module_folder, mime_type=MIME_SPREADSHEET
+        )
+        self.sheets.add_spreadsheet(leftover, {PROTOTYPE_SHEET: [list(row) for row in HEADER_ROWS]})
+        self._prepare_copy("juniortemplate01")
+
+        result = self._generate(group)
+
+        self.assertEqual(result.status, "created")
+        self.assertTrue(self.drive.files[leftover]["trashed"])
+        self.assertEqual(len(self._live_copies("2Б")), 1)
+
+    def test_a_finished_journal_nobody_attached_is_left_alone(self):
+        """No prototype sheet means it was finished, maybe by hand: teachers may be working in it."""
+
+        group = self._class("2Б", 2)
+        self._subject(group, "Математика")
+        module_folder = self.drive.add_folder("1 модуль/module", parent_id=self.junior_folder)
+        finished = self.drive.add_file(
+            register_name(self.module, "2Б"), parent_id=module_folder, mime_type=MIME_SPREADSHEET
+        )
+        self.sheets.add_spreadsheet(finished, {"Математика": [list(row) for row in HEADER_ROWS]})
+
+        result = self._generate(group)
+
+        self.assertEqual(result.status, "exists")
+        self.assertFalse(self.drive.files[finished]["trashed"])
 
 
 class RunGenerationTests(GenerateTests):
