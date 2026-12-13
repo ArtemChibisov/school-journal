@@ -693,3 +693,72 @@ class ParentReportsPageTests(TestCase):
 
         self.assertRedirects(response, f"{self.url}?run_id={active.id}")
         self.assertContains(response, "Рассылка уже идёт")
+
+    # -- the form follows the run on the page ----------------------------------------------
+
+    def _module_2(self):
+        ClassGroup.objects.create(school_year=self.year, class_code="4А", grade_number=4, tutor_name="Тьютор")
+        return SchoolModule.objects.create(
+            school_year=self.year,
+            number=SchoolModule.Number.MODULE_2,
+            starts_on=date(2026, 10, 5),
+            ends_on=date(2026, 12, 18),
+        )
+
+    def _shown_form(self, job_run):
+        return self.client.get(self.url, {"run_id": job_run.id}).context["form"]
+
+    def _run(self, job_type, **params):
+        return JobRun.objects.create(
+            job_type=job_type,
+            status=JobRun.Status.SUCCESS,
+            started_at=timezone.now(),
+            params_json=params,
+            result_json={"summary": {}, "classes": []},
+        )
+
+    def test_the_form_shows_the_module_and_classes_of_the_check_on_the_page(self):
+        """"Send selected" posts this form; it must not fall back to module 1 and every class."""
+
+        module_2 = self._module_2()
+        job_run = self._run(
+            JOB_TYPE_CHECK, module_id=module_2.pk, class_codes=["4А"], selected_class_codes=["4А"],
+            parallels=[], test_address="", resend=False, students=[],
+        )
+
+        form = self._shown_form(job_run)
+
+        self.assertEqual(form["module"].value(), module_2.pk)
+        self.assertEqual(form["class_codes"].value(), ["4А"])
+        self.assertEqual(form["parallels"].value(), [])
+
+    def test_a_test_address_send_keeps_its_test_address_in_the_form(self):
+        job_run = self._run(
+            JOB_TYPE_SEND, module_id=self.module.pk, class_codes=["2А"], selected_class_codes=[],
+            parallels=[2], test_address="me@school.ge", resend=True, students=[],
+        )
+
+        form = self._shown_form(job_run)
+
+        self.assertEqual(form["test_address"].value(), "me@school.ge")
+        self.assertEqual(form["parallels"].value(), ["2"])
+        self.assertTrue(form["resend"].value())
+
+    def test_sending_selected_rows_from_a_test_run_stays_a_test(self):
+        job_run = self._run(
+            JOB_TYPE_SEND, module_id=self.module.pk, class_codes=["2А"], selected_class_codes=[],
+            parallels=[], test_address="me@school.ge", resend=False, students=[],
+        )
+        page = self.client.get(self.url, {"run_id": job_run.id})
+
+        self.assertContains(page, 'value="me@school.ge"')
+
+    def test_a_run_from_before_the_selection_was_stored_keeps_only_its_module(self):
+        module_2 = self._module_2()
+        job_run = self._run(JOB_TYPE_CHECK, module_id=module_2.pk, class_codes=["4А"])
+
+        form = self._shown_form(job_run)
+
+        self.assertEqual(form["module"].value(), module_2.pk)
+        self.assertFalse(form["class_codes"].value())
+        self.assertFalse(form["test_address"].value())

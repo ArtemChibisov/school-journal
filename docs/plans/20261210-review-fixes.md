@@ -262,14 +262,14 @@
 - Modify: `pipeline/views.py` (`parent_reports`, around line 294)
 - Modify: `pipeline/tests/`
 
-- [ ] write failing test: after a check of module 2 for one class, the GET page's form is module 1,
+- [x] write failing test: after a check of module 2 for one class, the GET page's form is module 1,
       all classes, empty test address
-- [ ] initialise `ParentReportsForm` from the displayed run's `params_json` (module,
+- [x] initialise `ParentReportsForm` from the displayed run's `params_json` (module,
       `selected_class_codes`, `parallels`, test address, resend); runs created before Task 2 fall back to
       the module only
-- [ ] write tests for a check run, a test-address send, "send selected" keeping the test address, and a
+- [x] write tests for a check run, a test-address send, "send selected" keeping the test address, and a
       pre-Task-2 run
-- [ ] run tests - must pass before next task
+- [x] run tests - must pass before next task
 
 ### Task 6: Build module reports from the selected module's register
 
