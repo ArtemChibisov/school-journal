@@ -347,12 +347,12 @@
 - Modify: `jobs/tasks.py` (registry)
 - Modify: `pipeline/tests/`
 
-- [ ] write failing test: `enqueue` starts no thread and queues `run_job` with the run id
-- [ ] add adapters for check and send that rebuild arguments from `params_json`; `enqueue` calls
+- [x] write failing test: `enqueue` starts no thread and queues `run_job` with the run id
+- [x] add adapters for check and send that rebuild arguments from `params_json`; `enqueue` calls
       `queue_job` inside the Task 3 transaction
-- [ ] remove `_run_in_thread`; failure handling lives in `run_job`
-- [ ] write tests that running the same send run twice sends each letter once
-- [ ] run tests - must pass before next task
+- [x] remove `_run_in_thread`; failure handling lives in `run_job`
+- [x] write tests that running the same send run twice sends each letter once
+- [x] run tests - must pass before next task
 
 ### Task 10: Move the remaining thread jobs to Celery
 

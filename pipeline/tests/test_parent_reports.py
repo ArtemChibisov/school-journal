@@ -11,6 +11,7 @@ from django.utils import timezone
 from google_integration.drive import MIME_PDF
 from google_integration.fakes import FakeDriveClient
 from jobs.models import JobRun
+from jobs.tasks import run_job
 from notifications.models import NotificationEvent
 from pipeline.models import ParentContact
 from pipeline.parent_reports import (
@@ -19,7 +20,6 @@ from pipeline.parent_reports import (
     EmptySelection,
     SendAlreadyRunning,
     _letter_key,
-    _run_in_thread,
     class_codes_for,
     enqueue,
     run_parent_reports_check,
@@ -123,7 +123,7 @@ class ParentReportsTests(TestCase):
         self._class("4А", 4)
         self._class("5А", 5)
 
-        with patch("pipeline.parent_reports.threading.Thread") as thread:
+        with patch("pipeline.parent_reports.queue_job") as thread:
             with self.assertRaises(EmptySelection):
                 enqueue(JOB_TYPE_SEND, module=self.module, class_codes=["5А"], parallels=[4])
 
@@ -140,10 +140,8 @@ class ParentReportsTests(TestCase):
             params_json={"module_id": self.module.pk, "class_codes": []},
         )
 
-        with patch("pipeline.parent_reports._drive", return_value=self.drive), patch(
-            "pipeline.parent_reports.close_old_connections"
-        ):
-            _run_in_thread(JOB_TYPE_SEND, str(job_run.id))
+        with patch("pipeline.parent_reports._drive", return_value=self.drive):
+            run_job.apply(args=[str(job_run.id)])
 
         job_run.refresh_from_db()
         self.assertEqual(mail.outbox, [])
@@ -153,7 +151,7 @@ class ParentReportsTests(TestCase):
         self._class("4А", 4)
         self._class("4К1", 4)
 
-        with patch("pipeline.parent_reports.threading.Thread"):
+        with patch("pipeline.parent_reports.queue_job"):
             job_run = enqueue(JOB_TYPE_CHECK, module=self.module, class_codes=["4К1"], parallels=[4])
 
         self.assertEqual(job_run.params_json["class_codes"], ["4К1"])
@@ -176,7 +174,7 @@ class ParentReportsTests(TestCase):
             with self.subTest(status=status):
                 active = self._active_send(status=status)
 
-                with patch("pipeline.parent_reports.threading.Thread") as thread:
+                with patch("pipeline.parent_reports.queue_job") as thread:
                     with self.assertRaises(SendAlreadyRunning) as refused:
                         enqueue(JOB_TYPE_SEND, module=self.module)
 
@@ -189,7 +187,7 @@ class ParentReportsTests(TestCase):
         self._class("2А", 2)
         self._active_send()
 
-        with patch("pipeline.parent_reports.threading.Thread"):
+        with patch("pipeline.parent_reports.queue_job"):
             with self.assertRaises(SendAlreadyRunning):
                 enqueue(JOB_TYPE_SEND, module=self.module, test_address="me@school.ge")
 
@@ -197,7 +195,7 @@ class ParentReportsTests(TestCase):
         self._class("2А", 2)
         self._active_send()
 
-        with patch("pipeline.parent_reports.threading.Thread"):
+        with patch("pipeline.parent_reports.queue_job"):
             job_run = enqueue(JOB_TYPE_CHECK, module=self.module)
 
         self.assertEqual(job_run.job_type, JOB_TYPE_CHECK)
@@ -209,7 +207,7 @@ class ParentReportsTests(TestCase):
         self._class("2А", 2)
         abandoned = self._active_send(minutes_ago=61)
 
-        with patch("pipeline.parent_reports.threading.Thread"):
+        with patch("pipeline.parent_reports.queue_job"):
             job_run = enqueue(JOB_TYPE_SEND, module=self.module)
 
         abandoned.refresh_from_db()
@@ -223,7 +221,7 @@ class ParentReportsTests(TestCase):
         self._active_send(status=JobRun.Status.SUCCESS)
         self._active_send(status=JobRun.Status.FAILED)
 
-        with patch("pipeline.parent_reports.threading.Thread"):
+        with patch("pipeline.parent_reports.queue_job"):
             job_run = enqueue(JOB_TYPE_SEND, module=self.module)
 
         self.assertEqual(job_run.status, JobRun.Status.PENDING)
@@ -232,7 +230,7 @@ class ParentReportsTests(TestCase):
         self._class("2А", 2)
         self._class("4А", 4)
 
-        with patch("pipeline.parent_reports.threading.Thread"):
+        with patch("pipeline.parent_reports.queue_job"):
             job_run = enqueue(JOB_TYPE_CHECK, module=self.module)
 
         self.assertEqual(job_run.params_json["class_codes"], ["2А", "4А"])
@@ -413,6 +411,38 @@ class ParentReportsTests(TestCase):
         self._send(students=["2А|Мария Иванова"], resend=True)
         self.assertEqual([m.to[0] for m in mail.outbox], ["mum@mail.ru"])
 
+    def test_enqueue_queues_the_run_once_it_is_committed(self):
+        """No thread in the web process: the worker takes the run from the queue."""
+
+        from jobs.tasks import run_job
+
+        self._class("2А", 2)
+        with patch.object(run_job, "delay") as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                job_run = enqueue(JOB_TYPE_CHECK, module=self.module)
+
+        delay.assert_called_once_with(str(job_run.id))
+        self.assertEqual(job_run.status, JobRun.Status.PENDING)
+
+    def test_running_the_same_send_run_twice_sends_each_letter_once(self):
+        """A redelivered message finds the run already taken and sends nothing."""
+
+        from jobs.tasks import run_job
+
+        self._class("2А", 2)
+        self._pdf("2А", "Мария Иванова")
+        self._contact("2А", "Мария Иванова", "mum@mail.ru")
+        with patch.object(run_job, "delay"), self.captureOnCommitCallbacks(execute=True):
+            job_run = enqueue(JOB_TYPE_SEND, module=self.module)
+
+        with patch("pipeline.parent_reports._drive", return_value=self.drive):
+            run_job.apply(args=[str(job_run.id)])
+            run_job.apply(args=[str(job_run.id)])
+
+        job_run.refresh_from_db()
+        self.assertEqual([m.to[0] for m in mail.outbox], ["mum@mail.ru"])
+        self.assertEqual(job_run.status, JobRun.Status.SUCCESS)
+
     def test_a_pick_reaches_the_background_run(self):
         self._class("2А", 2)
         self._pdf("2А", "Анна Белова")
@@ -420,11 +450,11 @@ class ParentReportsTests(TestCase):
         self._contact("2А", "Анна Белова", "anna@mail.ru")
         self._contact("2А", "Мария Иванова", "maria@mail.ru")
 
-        with patch("pipeline.parent_reports.threading.Thread") as thread, patch(
+        with patch("pipeline.parent_reports.queue_job") as thread, patch(
             "pipeline.parent_reports._drive", return_value=self.drive
-        ), patch("pipeline.parent_reports.close_old_connections"):
+        ):
             job_run = enqueue(JOB_TYPE_SEND, module=self.module, students=["2А|Анна Белова"])
-            _run_in_thread(*thread.call_args.kwargs["args"])
+            run_job.apply(args=[str(job_run.id)])
 
         job_run.refresh_from_db()
         self.assertEqual(job_run.params_json["class_codes"], ["2А"])
@@ -544,7 +574,7 @@ class ParentReportsTests(TestCase):
             payload_hash=self._key("2А", "Мария Иванова", "mum@mail.ru"),
         )
 
-        with patch("pipeline.parent_reports.threading.Thread"):
+        with patch("pipeline.parent_reports.queue_job"):
             enqueue(JOB_TYPE_SEND, module=self.module)
 
         claim.refresh_from_db()
@@ -573,12 +603,10 @@ class ParentReportsTests(TestCase):
         )
 
         with patch("pipeline.parent_reports._drive", return_value=self.drive), patch(
-            "pipeline.parent_reports.close_old_connections"
-        ), patch(
             # the scan asks first and gets an answer; the send loop asks after claiming and fails
             "pipeline.parent_reports._already_sent", side_effect=[False, DatabaseError("lock timeout")]
         ):
-            _run_in_thread(JOB_TYPE_SEND, str(job_run.id))
+            run_job.apply(args=[str(job_run.id)])
 
         job_run.refresh_from_db()
         self.assertEqual(job_run.status, JobRun.Status.FAILED)
@@ -592,7 +620,7 @@ class ParentReportsTests(TestCase):
         finished = JobRun.objects.create(job_type=JOB_TYPE_SEND, status=JobRun.Status.FAILED)
         claim = self._pending_claim(finished)
 
-        with patch("pipeline.parent_reports.threading.Thread"):
+        with patch("pipeline.parent_reports.queue_job"):
             enqueue(JOB_TYPE_SEND, module=self.module)
 
         claim.refresh_from_db()
@@ -652,7 +680,7 @@ class ParentReportsTests(TestCase):
             school_year=self.year, class_code="2Б", grade_number=2, tutor_name="Тьютор", is_active=False
         )
 
-        with patch("pipeline.parent_reports.threading.Thread"):
+        with patch("pipeline.parent_reports.queue_job"):
             with self.assertRaises(EmptySelection):
                 enqueue(JOB_TYPE_SEND, module=self.module, class_codes=["2Б"])
 
