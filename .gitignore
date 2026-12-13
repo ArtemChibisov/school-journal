@@ -37,3 +37,7 @@ output/
 # OAuth refresh token file (any name we use for it)
 rt.json
 **/rt.json
+
+# Google token state written beside the token (google_integration/credentials.py)
+*.json.broken
+.*.json.*.tmp
