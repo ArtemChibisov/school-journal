@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from django.contrib.auth.models import Permission, User
 from django.core import mail
+from django.db import DatabaseError
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -549,6 +550,88 @@ class ParentReportsTests(TestCase):
         claim.refresh_from_db()
         self.assertEqual(claim.status, NotificationEvent.Status.ERROR)
 
+    def _pending_claim(self, job_run):
+        return NotificationEvent.objects.create(
+            job_run=job_run,
+            teacher_name="Мария Иванова",
+            channel=NotificationEvent.Channel.EMAIL,
+            status=NotificationEvent.Status.PENDING,
+            payload_hash=self._key("2А", "Мария Иванова", "mum@mail.ru"),
+        )
+
+    def test_a_run_that_fails_mid_letter_releases_its_claim(self):
+        """A database error between the claim and its update must not block the family for good."""
+
+        self._class("2А", 2)
+        self._pdf("2А", "Мария Иванова")
+        self._contact("2А", "Мария Иванова", "mum@mail.ru")
+        job_run = JobRun.objects.create(
+            job_type=JOB_TYPE_SEND,
+            status=JobRun.Status.PENDING,
+            started_at=timezone.now(),
+            params_json={"module_id": self.module.pk, "class_codes": ["2А"]},
+        )
+
+        with patch("pipeline.parent_reports._drive", return_value=self.drive), patch(
+            "pipeline.parent_reports.close_old_connections"
+        ), patch(
+            # the scan asks first and gets an answer; the send loop asks after claiming and fails
+            "pipeline.parent_reports._already_sent", side_effect=[False, DatabaseError("lock timeout")]
+        ):
+            _run_in_thread(JOB_TYPE_SEND, str(job_run.id))
+
+        job_run.refresh_from_db()
+        self.assertEqual(job_run.status, JobRun.Status.FAILED)
+        self.assertFalse(self._email_events(status=NotificationEvent.Status.PENDING).exists())
+
+        self._send()
+        self.assertEqual([m.to[0] for m in mail.outbox], ["mum@mail.ru"])
+
+    def test_a_new_send_releases_claims_left_by_a_finished_run(self):
+        self._class("2А", 2)
+        finished = JobRun.objects.create(job_type=JOB_TYPE_SEND, status=JobRun.Status.FAILED)
+        claim = self._pending_claim(finished)
+
+        with patch("pipeline.parent_reports.threading.Thread"):
+            enqueue(JOB_TYPE_SEND, module=self.module)
+
+        claim.refresh_from_db()
+        self.assertEqual(claim.status, NotificationEvent.Status.ERROR)
+
+    def test_a_run_marked_abandoned_stops_sending_and_keeps_its_status(self):
+        """The sweep fails a slow run that is in fact alive; that run must not go on writing."""
+
+        self._class("2А", 2)
+        for student in ("Анна Белова", "Мария Иванова"):
+            self._pdf("2А", student)
+            self._contact("2А", student, f"{student.split()[0].lower()}@mail.ru")
+        job_run = JobRun.objects.create(
+            job_type=JOB_TYPE_SEND, status=JobRun.Status.PENDING, started_at=timezone.now()
+        )
+        real_send = mail.EmailMessage.send
+
+        def send_then_get_swept(message, *args, **kwargs):
+            result = real_send(message, *args, **kwargs)
+            JobRun.objects.filter(pk=job_run.pk).update(status=JobRun.Status.FAILED)
+            return result
+
+        with patch("pipeline.parent_reports.EmailMessage.send", send_then_get_swept):
+            self._send(job_run=job_run, resend=True)
+
+        job_run.refresh_from_db()
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(job_run.status, JobRun.Status.FAILED)
+
+    def test_a_selection_of_only_inactive_classes_is_refused(self):
+        self._class("2А", 2)
+        ClassGroup.objects.create(
+            school_year=self.year, class_code="2Б", grade_number=2, tutor_name="Тьютор", is_active=False
+        )
+
+        with patch("pipeline.parent_reports.threading.Thread"):
+            with self.assertRaises(EmptySelection):
+                enqueue(JOB_TYPE_SEND, module=self.module, class_codes=["2Б"])
+
     def test_one_failed_letter_does_not_stop_the_rest(self):
         self._class("2А", 2)
         for student in ("Анна Белова", "Мария Иванова"):
@@ -620,6 +703,7 @@ class ParentReportsPageTests(TestCase):
         return JobRun.objects.create(
             job_type=JOB_TYPE_CHECK,
             status=JobRun.Status.SUCCESS,
+            params_json={"module_id": self.module.pk},
             result_json={
                 "summary": {},
                 "classes": [
@@ -762,3 +846,37 @@ class ParentReportsPageTests(TestCase):
         self.assertEqual(form["module"].value(), module_2.pk)
         self.assertFalse(form["class_codes"].value())
         self.assertFalse(form["test_address"].value())
+
+    def test_a_run_from_another_school_year_cannot_send_its_rows(self):
+        """The form cannot select that module, so "send selected" would use another one."""
+
+        old_year = SchoolYear.objects.create(name="25/26", is_active=False)
+        old_module = SchoolModule.objects.create(
+            school_year=old_year,
+            number=SchoolModule.Number.MODULE_1,
+            starts_on=date(2025, 9, 1),
+            ends_on=date(2025, 10, 2),
+        )
+        job_run = self._run(JOB_TYPE_SEND, module_id=old_module.pk, class_codes=["2А"])
+
+        response = self.client.get(self.url, {"run_id": job_run.id})
+
+        self.assertFalse(response.context["can_pick"])
+
+    def test_a_run_for_a_class_that_is_no_longer_active_keeps_that_class_ticked(self):
+        """Otherwise the box is missing, the form posts no restriction and the send goes to everyone."""
+
+        ClassGroup.objects.create(
+            school_year=self.year, class_code="2Б", grade_number=2, tutor_name="Тьютор", is_active=False
+        )
+        job_run = self._run(
+            JOB_TYPE_CHECK, module_id=self.module.pk, class_codes=["2Б"], selected_class_codes=["2Б"],
+            parallels=[], test_address="", resend=False, students=[],
+        )
+
+        page = self.client.get(self.url, {"run_id": job_run.id})
+        self.assertContains(page, 'value="2Б"')
+        self.assertEqual(page.context["form"]["class_codes"].value(), ["2Б"])
+
+        self.client.post(self.url, {"module": self.module.pk, "send": "1", "class_codes": ["2Б"]})
+        self.assertEqual(self.started[-1][1]["class_codes"], ["2Б"])

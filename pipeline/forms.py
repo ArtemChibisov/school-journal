@@ -193,11 +193,44 @@ class ParentReportsForm(forms.Form):
         self.fields["class_codes"].choices = [
             (group.class_code, group.class_code) for group in groups
         ]
+        self._keep_stored_choices(school_year)
 
         self.fields["module"].widget.attrs.setdefault("class", "form-select")
         for name in ("parallels", "class_codes", "resend"):
             self.fields[name].widget.attrs.setdefault("class", "form-check-input")
         self.fields["test_address"].widget.attrs.setdefault("class", "form-control")
+
+    def _keep_stored_choices(self, school_year) -> None:
+        """Keep a ticked class or parallel that is no longer active as its own box.
+
+        Without the box the selection a run was made with silently disappears, the form posts no
+        restriction, and "nothing ticked" means every class. With it the box stays ticked and the
+        run resolves to no class, which is refused (`EmptySelection`) rather than widened.
+        """
+
+        def wanted(name: str) -> set[str]:
+            values = list(self.initial.get(name) or [])
+            if self.is_bound and hasattr(self.data, "getlist"):
+                values += self.data.getlist(self.add_prefix(name))
+            return {str(value) for value in values}
+
+        inactive = {
+            group.class_code
+            for group in ClassGroup.objects.filter(school_year=school_year)
+            if not group.is_active
+        } if school_year else set()
+        known = {code for code, _ in self.fields["class_codes"].choices}
+        self.fields["class_codes"].choices += [
+            (code, f"{code} (класс неактивен)")
+            for code in sorted(wanted("class_codes") - known)
+            if code in inactive
+        ]
+        known = {value for value, _ in self.fields["parallels"].choices}
+        self.fields["parallels"].choices += [
+            (value, f"{value} параллель (нет активных классов)")
+            for value in sorted(wanted("parallels") - known)
+            if value.isdigit()
+        ]
 
     def clean_parallels(self):
         return [int(value) for value in self.cleaned_data.get("parallels") or []]

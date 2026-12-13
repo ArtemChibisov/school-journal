@@ -63,7 +63,7 @@ class SetTelegramWebhookCommandTests(SimpleTestCase):
 
 
 class TelegramWebhookConfigProblemTests(SimpleTestCase):
-    """Production must not run a bot whose webhook anyone could call."""
+    """Production must not start a bot whose webhook would refuse every call."""
 
     def test_production_bot_without_secret_is_a_problem(self):
         problem = telegram_webhook_config_problem(debug=False, bot_token="123:abc", secret="")
