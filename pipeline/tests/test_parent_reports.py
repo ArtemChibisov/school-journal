@@ -14,6 +14,7 @@ from pipeline.models import ParentContact
 from pipeline.parent_reports import (
     JOB_TYPE_CHECK,
     JOB_TYPE_SEND,
+    EmptySelection,
     _run_in_thread,
     class_codes_for,
     enqueue,
@@ -104,6 +105,67 @@ class ParentReportsTests(TestCase):
         self._class("4К1", 4)
 
         self.assertEqual(class_codes_for(self.module, class_codes=["4К1"], parallels=None), ["4К1"])
+
+    def test_a_selection_that_matches_no_class_is_refused(self):
+        """Parallel 4 and a class of parallel 5 have nothing in common; that is not "everyone"."""
+
+        self._class("4А", 4)
+        self._class("5А", 5)
+
+        with self.assertRaises(EmptySelection):
+            class_codes_for(self.module, class_codes=["5А"], parallels=[4])
+
+    def test_enqueue_refuses_an_empty_selection_before_anything_starts(self):
+        self._class("4А", 4)
+        self._class("5А", 5)
+
+        with patch("pipeline.parent_reports.threading.Thread") as thread:
+            with self.assertRaises(EmptySelection):
+                enqueue(JOB_TYPE_SEND, module=self.module, class_codes=["5А"], parallels=[4])
+
+        thread.assert_not_called()
+        self.assertFalse(JobRun.objects.exists())
+
+    def test_the_background_run_does_not_widen_an_empty_class_list_to_every_class(self):
+        self._class("2А", 2)
+        self._pdf("2А", "Мария Иванова")
+        self._contact("2А", "Мария Иванова", "mum@mail.ru")
+        job_run = JobRun.objects.create(
+            job_type=JOB_TYPE_SEND,
+            status=JobRun.Status.PENDING,
+            params_json={"module_id": self.module.pk, "class_codes": []},
+        )
+
+        with patch("pipeline.parent_reports._drive", return_value=self.drive), patch(
+            "pipeline.parent_reports.close_old_connections"
+        ):
+            _run_in_thread(JOB_TYPE_SEND, str(job_run.id))
+
+        job_run.refresh_from_db()
+        self.assertEqual(mail.outbox, [])
+        self.assertEqual(job_run.status, JobRun.Status.FAILED)
+
+    def test_enqueue_keeps_what_was_ticked_next_to_the_classes_it_resolved_to(self):
+        self._class("4А", 4)
+        self._class("4К1", 4)
+
+        with patch("pipeline.parent_reports.threading.Thread"):
+            job_run = enqueue(JOB_TYPE_CHECK, module=self.module, class_codes=["4К1"], parallels=[4])
+
+        self.assertEqual(job_run.params_json["class_codes"], ["4К1"])
+        self.assertEqual(job_run.params_json["selected_class_codes"], ["4К1"])
+        self.assertEqual(job_run.params_json["parallels"], [4])
+
+    def test_enqueue_with_nothing_ticked_still_covers_every_class(self):
+        self._class("2А", 2)
+        self._class("4А", 4)
+
+        with patch("pipeline.parent_reports.threading.Thread"):
+            job_run = enqueue(JOB_TYPE_CHECK, module=self.module)
+
+        self.assertEqual(job_run.params_json["class_codes"], ["2А", "4А"])
+        self.assertEqual(job_run.params_json["selected_class_codes"], [])
+        self.assertEqual(job_run.params_json["parallels"], [])
 
     # -- the check ------------------------------------------------------------------------
 
@@ -436,3 +498,12 @@ class ParentReportsPageTests(TestCase):
         )
 
         self.assertEqual(self.started[0][1]["students"], [])
+
+    def test_a_selection_that_matches_no_class_is_shown_on_the_form(self):
+        with patch("pipeline.parent_reports.enqueue", side_effect=EmptySelection("no class")):
+            response = self.client.post(
+                self.url, {"module": self.module.pk, "send": "1", "parallels": ["2"], "class_codes": ["2А"]}
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "не подходит ни один класс")
