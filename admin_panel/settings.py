@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from django.core.exceptions import ImproperlyConfigured
 
-from admin_panel.env_checks import telegram_webhook_config_problem
+from admin_panel.env_checks import telegram_webhook_config_problem, parse_env_flag
 
 
 def load_dotenv(path: Path) -> None:
@@ -82,10 +82,8 @@ WSGI_APPLICATION = "admin_panel.wsgi.application"
 
 
 def env_bool(name: str, default: bool = False) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    return value.strip().lower() in {"1", "true", "yes", "on"}
+    # Unset or empty means the default (admin_panel/env_checks.parse_env_flag).
+    return parse_env_flag(os.getenv(name), default=default)
 
 
 def database_from_url(database_url: str) -> dict:
@@ -227,6 +225,9 @@ CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 # longest job (a whole-school mailing), or a job still running would be delivered twice.
 CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 6 * 3600}
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+# A queued run still PENDING or RUNNING after this long is failed by the scheduler's sweep
+# (jobs.tasks.fail_stale_runs). Longer than any real job, like the visibility timeout.
+JOB_STALE_AFTER_MINUTES = int(env_text("JOB_STALE_AFTER_MINUTES", "360") or 360)
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_BOT_USERNAME = os.getenv("TELEGRAM_BOT_USERNAME", "")

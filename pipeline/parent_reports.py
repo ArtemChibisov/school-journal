@@ -36,7 +36,7 @@ from google_integration.drive import MIME_PDF
 from google_integration.errors import GoogleIntegrationError
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
-from jobs.tasks import queue_job
+from jobs.tasks import RELEASED_PREFIX, queue_job, release_claims
 from notifications.models import NotificationEvent
 from school_years.models import ClassGroup, SchoolModule, SchoolYear
 from school_years.report_folders import find_report_folder
@@ -493,13 +493,12 @@ def enqueue(job_type: str, **kwargs) -> JobRun:
     return job_run
 
 
-_RELEASED = "released: the run stopped before this letter was confirmed"
+# Built from the shared prefix: the run page lists claims released with it (jobs.tasks).
+_RELEASED = f"{RELEASED_PREFIX} the run stopped before this letter was confirmed"
 
 
 def _release_claims(job_run: JobRun) -> None:
-    NotificationEvent.objects.filter(
-        job_run=job_run, channel=NotificationEvent.Channel.EMAIL, status=NotificationEvent.Status.PENDING
-    ).update(status=NotificationEvent.Status.ERROR, error_message=_RELEASED)
+    release_claims(job_run, _RELEASED)
 
 
 def _still_active(job_run: JobRun) -> bool:
@@ -523,9 +522,9 @@ def _refuse_if_sending() -> None:
             "error": {"type": "abandoned", "message": f"still active after {minutes} minutes"}
         }
         job_run.save(update_fields=["status", "finished_at", "result_json"])
-    # Claims of runs that are no longer active: swept just now, failed in the thread before they
-    # could release them, or lost with their connection. The letter each was in the middle of may
-    # or may not have gone; at most that one letter per stopped run can go out twice.
+    # Claims of runs that are no longer active: swept just now, or failed by a sweep or a worker
+    # that died before it could release them. The letter each was in the middle of may or may
+    # not have gone; at most that one letter per stopped run can go out twice.
     NotificationEvent.objects.filter(
         channel=NotificationEvent.Channel.EMAIL, status=NotificationEvent.Status.PENDING
     ).exclude(job_run__status__in=[JobRun.Status.PENDING, JobRun.Status.RUNNING]).update(

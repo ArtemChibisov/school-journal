@@ -4,6 +4,7 @@ import time
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 
+from jobs.tasks import fail_stale_runs
 from validation.descriptor_criteria_scheduler import SCHEDULER_POLL_SECONDS, run_due_descriptor_criteria_schedule
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,12 @@ class Command(BaseCommand):
 
         while True:
             close_old_connections()
+            try:
+                # The scheduler is the one process always running beside the worker, so it also
+                # fails queued runs nothing will ever finish.
+                fail_stale_runs()
+            except Exception:  # noqa: BLE001
+                logger.exception("Stale run sweep failed")
             try:
                 run_due_descriptor_criteria_schedule()
             except Exception:  # noqa: BLE001

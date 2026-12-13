@@ -1,3 +1,4 @@
+from unittest.mock import patch
 """Создание журнала модуля из бланка.
 
 Раньше завуч копировал шаблон тридцать два раза, переименовывал копии, в каждой размножал лист
@@ -458,6 +459,63 @@ class GenerateTests(TestCase):
         self.assertEqual(result.status, "created")
         self.assertTrue(self.drive.files[leftover]["trashed"])
         self.assertEqual(len(self._live_copies("2Б")), 1)
+
+    def _leftover_with_prototype(self):
+        module_folder = self.drive.add_folder("1 модуль/module", parent_id=self.junior_folder)
+        file_id = self.drive.add_file(
+            register_name(self.module, "2Б"), parent_id=module_folder, mime_type=MIME_SPREADSHEET
+        )
+        self.sheets.add_spreadsheet(file_id, {PROTOTYPE_SHEET: [list(row) for row in HEADER_ROWS]})
+        return file_id
+
+    def test_an_attached_journal_is_never_trashed_even_with_the_prototype_left(self):
+        group = self._class("2Б", 2)
+        self._subject(group, "Математика")
+        attached = self._leftover_with_prototype()
+        ClassRegister.objects.create(
+            school_year=self.year, module=self.module, class_group=group, google_file_id=attached
+        )
+
+        result = self._generate(group)
+
+        self.assertEqual(result.status, "exists")
+        self.assertFalse(self.drive.files[attached]["trashed"])
+
+    def test_a_journal_known_only_by_its_url_is_never_trashed(self):
+        from journal_links.models import ClassSheetLink
+
+        group = self._class("2Б", 2)
+        self._subject(group, "Математика")
+        linked = self._leftover_with_prototype()
+        ClassSheetLink.objects.create(
+            class_code="2Б",
+            subject_name="",
+            google_sheet_url=f"https://docs.google.com/spreadsheets/d/{linked}/edit",
+            is_active=True,
+        )
+
+        result = self._generate(group)
+
+        self.assertEqual(result.status, "exists")
+        self.assertFalse(self.drive.files[linked]["trashed"])
+
+    def test_attaching_is_all_or_nothing(self):
+        """A failed register write must not leave the legacy link pointing at a trashed copy."""
+
+        from journal_links.models import ClassSheetLink
+
+        group = self._class("2Б", 2)
+        self._subject(group, "Математика")
+        self._prepare_copy("juniortemplate01")
+
+        with patch(
+            "school_years.register_generation.ClassRegister.objects.update_or_create",
+            side_effect=RuntimeError("database went away"),
+        ):
+            with self.assertRaises(RuntimeError):
+                self._generate(group)
+
+        self.assertFalse(ClassSheetLink.objects.filter(class_code="2Б").exists())
 
     def test_a_finished_journal_nobody_attached_is_left_alone(self):
         """No prototype sheet means it was finished, maybe by hand: teachers may be working in it."""

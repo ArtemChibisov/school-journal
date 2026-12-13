@@ -1,10 +1,14 @@
 from unittest.mock import patch
 
-from django.test import TestCase
+from datetime import timedelta
+
+from django.db import OperationalError
+from django.test import TestCase, override_settings
+from django.utils import timezone
 
 from jobs import tasks
 from jobs.models import JobRun
-from jobs.tasks import INTERRUPTED_CLAIM, fail_interrupted_runs, queue_job, run_job
+from jobs.tasks import INTERRUPTED_CLAIM, fail_interrupted_runs, fail_stale_runs, queue_job, run_job
 from notifications.models import NotificationEvent
 
 FAKE_TYPE = "test_job"
@@ -176,3 +180,86 @@ class InterruptedRunTests(TestCase):
         self.assertEqual(claim.error_message, INTERRUPTED_CLAIM)
         other_claim.refresh_from_db()
         self.assertEqual(other_claim.status, NotificationEvent.Status.PENDING)
+
+
+@override_settings(JOB_STALE_AFTER_MINUTES=60)
+class StaleRunTests(TestCase):
+    """A run nothing will ever finish: its pool process was killed, or its message was lost."""
+
+    def _run(self, status, minutes_ago, job_type="validation"):
+        return JobRun.objects.create(
+            job_type=job_type, status=status, started_at=timezone.now() - timedelta(minutes=minutes_ago)
+        )
+
+    def test_old_pending_and_running_runs_are_failed(self):
+        old_pending = self._run(JobRun.Status.PENDING, 61)
+        old_running = self._run(JobRun.Status.RUNNING, 61, job_type="module_review_reports")
+        young = self._run(JobRun.Status.RUNNING, 30)
+        finished = self._run(JobRun.Status.SUCCESS, 600)
+        claim = NotificationEvent.objects.create(
+            job_run=old_running,
+            teacher_name="x",
+            channel=NotificationEvent.Channel.EMAIL,
+            status=NotificationEvent.Status.PENDING,
+            payload_hash="h",
+        )
+
+        failed = fail_stale_runs()
+
+        self.assertEqual(failed, 2)
+        for job_run, status in (
+            (old_pending, JobRun.Status.FAILED),
+            (old_running, JobRun.Status.FAILED),
+            (young, JobRun.Status.RUNNING),
+            (finished, JobRun.Status.SUCCESS),
+        ):
+            job_run.refresh_from_db()
+            self.assertEqual(job_run.status, status)
+        claim.refresh_from_db()
+        self.assertEqual(claim.status, NotificationEvent.Status.ERROR)
+
+    def test_job_types_outside_the_queue_are_left_to_their_own_code(self):
+        other = self._run(JobRun.Status.RUNNING, 600, job_type="register_generation")
+
+        fail_stale_runs()
+
+        other.refresh_from_db()
+        self.assertEqual(other.status, JobRun.Status.RUNNING)
+
+    def test_the_scheduler_loop_sweeps_on_every_tick(self):
+        from django.core.management import call_command
+
+        with patch("validation.management.commands.run_descriptor_criteria_scheduler.fail_stale_runs") as sweep, patch(
+            "validation.management.commands.run_descriptor_criteria_scheduler.run_due_descriptor_criteria_schedule"
+        ):
+            call_command("run_descriptor_criteria_scheduler", "--once")
+
+        sweep.assert_called_once()
+
+
+class ClaimRetryTests(TestCase):
+    def setUp(self):
+        SEEN.clear()
+        patcher = patch.dict(tasks.REGISTRY, {FAKE_TYPE: "jobs.tests.test_tasks:record_adapter"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_database_error_while_claiming_retries_the_task(self):
+        """Acked and dropped, the message would leave the run PENDING for good."""
+
+        job_run = JobRun.objects.create(job_type=FAKE_TYPE, status=JobRun.Status.PENDING)
+        real_claim = tasks._claim
+        calls = []
+
+        def flaky(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OperationalError("server closed the connection unexpectedly")
+            return real_claim(*args, **kwargs)
+
+        with patch("jobs.tasks._claim", side_effect=flaky), patch.object(run_job, "retry_backoff", False):
+            run_job.apply(args=[str(job_run.id)])
+
+        job_run.refresh_from_db()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(job_run.status, JobRun.Status.SUCCESS)

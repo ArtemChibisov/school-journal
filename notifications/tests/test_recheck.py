@@ -23,7 +23,7 @@ class TeacherConfirmationRecheckTests(TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    @patch("notifications.views.send_telegram")
+    @patch("notifications.recheck.send_telegram")
     @patch("notifications.recheck.evaluate_criterion_text_with_ai")
     def test_confirmation_triggers_recheck_only_for_confirming_teacher_invalid_entries(self, evaluate_mock, send_telegram_mock):
         evaluate_mock.side_effect = [
@@ -125,7 +125,7 @@ class TeacherConfirmationRecheckTests(TestCase):
         recheck_log = JobLog.objects.get(job_run=source_job, message="Teacher recheck triggered")
         self.assertEqual(recheck_log.context_json["cycle"], 1)
 
-    @patch("notifications.views.send_telegram")
+    @patch("notifications.recheck.send_telegram")
     @patch("notifications.recheck.evaluate_criterion_text_with_ai")
     def test_confirmation_sends_final_success_message_when_no_invalid_left(self, evaluate_mock, send_telegram_mock):
         evaluate_mock.return_value = {
@@ -256,4 +256,27 @@ class QueuedRecheckTests(TestCase):
         queue_job.assert_called_once()
         self.assertTrue(
             JobLog.objects.filter(job_run=self.source_job, message="Teacher recheck already queued").exists()
+        )
+
+    @patch("notifications.views.send_telegram")
+    def test_a_recheck_stuck_for_long_does_not_block_the_next_one(self, send_telegram_mock):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        stuck = JobRun.objects.create(
+            job_type="teacher_criteria_recheck",
+            status=JobRun.Status.RUNNING,
+            started_at=timezone.now() - timedelta(hours=2),
+            params_json={"source_job_run_id": str(self.source_job.id), "teacher_name": "Teacher A"},
+        )
+
+        with patch("notifications.recheck.queue_job") as queue_job:
+            self._confirm()
+
+        stuck.refresh_from_db()
+        self.assertEqual(stuck.status, JobRun.Status.FAILED)
+        queue_job.assert_called_once()
+        self.assertEqual(
+            JobRun.objects.filter(job_type="teacher_criteria_recheck", status=JobRun.Status.PENDING).count(), 1
         )

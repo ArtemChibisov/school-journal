@@ -252,6 +252,21 @@ def run_module_review_reports_job(
     classes_failed = 0
     classes_skipped = 0
 
+    # A ticked class the roster spells differently (0М / 0M) matches no group. Say so, as before,
+    # instead of leaving it out of the run without a word.
+    found = {code.casefold() for code, _ in classes}
+    not_in_roster = [code for code in class_codes or [] if code.casefold() not in found]
+    for class_code in not_in_roster:
+        classes_skipped += 1
+        reason = f"Класс {class_code} не найден в составе классов"
+        rows.append({"class_code": class_code, "status": "skipped", "reason": reason})
+        log_step(
+            job_run=job_run,
+            level=JobLog.Level.WARNING,
+            message="Class skipped for review reports: not in the roster",
+            context={"class_code": class_code},
+        )
+
     for class_code, register in classes:
         if register is None:
             classes_skipped += 1
@@ -363,7 +378,7 @@ def run_module_review_reports_job(
 
     job_run.result_json = {
         "summary": {
-            "classes_total": len(classes),
+            "classes_total": len(classes) + len(not_in_roster),
             "classes_done": classes_done,
             "classes_failed": classes_failed,
             "classes_skipped": classes_skipped,
