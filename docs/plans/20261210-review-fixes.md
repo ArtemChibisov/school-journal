@@ -271,6 +271,20 @@
       pre-Task-2 run
 - [x] run tests - must pass before next task
 
+### Review round after Tasks 1-5 (revmux `tasks1-5-fixes/01-initial`)
+
+- [x] a send run that fails in its thread releases its PENDING claims; a new send also releases claims of
+      any run that is no longer active (a family was blocked for good otherwise)
+- [x] a run the sweep has failed stops before its next student and keeps its FAILED status
+- [x] `PARENT_SEND_ACTIVE_TIMEOUT_MINUTES` defaults to 360, as planned (was 120)
+- [x] the startup error explains a missing webhook secret correctly (the bot receives nothing)
+- [x] "send selected" is disabled for a run of a module the form cannot select (another school year)
+- [x] a stored class or parallel that is no longer among the choices (inactive, or spelt differently
+      in the roster) stays as a ticked box, so the run resolves case-insensitively to an active class or
+      to none and is refused instead of going to every class (pre-existing; round 02 widened it)
+- [x] round 02: the liveness check also runs after the loop, so a run swept on its last student keeps
+      FAILED
+
 ### Task 6: Build module reports from the selected module's register
 
 **Files:**

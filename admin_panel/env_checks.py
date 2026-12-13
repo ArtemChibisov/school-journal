@@ -14,9 +14,9 @@ _TELEGRAM_SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
 def telegram_webhook_config_problem(*, debug: bool, bot_token: str, secret: str) -> str | None:
     """What is wrong with the Telegram webhook settings, or None when they are usable.
 
-    A production bot without a secret would accept webhook calls from anyone, so that is a
-    problem. In DEBUG, or without a bot token, the webhook simply refuses every call (see
-    `notifications.views.telegram_webhook`), which is safe.
+    Without a secret the webhook refuses every call (see `notifications.views.telegram_webhook`),
+    so a production bot would silently receive nothing: teachers could neither register nor
+    confirm. That is caught at startup. In DEBUG, or without a bot token, it is allowed.
     """
 
     if secret and not _TELEGRAM_SECRET_RE.match(secret):
@@ -27,6 +27,6 @@ def telegram_webhook_config_problem(*, debug: bool, bot_token: str, secret: str)
     if not debug and bot_token and not secret:
         return (
             "TELEGRAM_WEBHOOK_SECRET is required when TELEGRAM_BOT_TOKEN is set and DEBUG is off: "
-            "without it anyone can call the Telegram webhook."
+            "without it the webhook refuses every call and the bot receives nothing."
         )
     return None

@@ -365,11 +365,19 @@ def run_parent_reports_send(
 
     rows = _only_chosen(_walk(drive, module, codes, job_run=job_run), chosen)
     sent = failed = skipped = 0
+    stopped = False
 
     for row in rows:
+        if stopped:
+            break
         for student in row["students"]:
             if not student["file_id"] or not student["emails"]:
                 continue
+            # A run the sweep has failed (too slow, taken for dead) stops here: a new send may
+            # already be writing to the same families.
+            if not _still_active(job_run):
+                stopped = True
+                break
 
             attachment = None
             for address in student["emails"]:
@@ -429,6 +437,18 @@ def run_parent_reports_send(
                 if test_address:
                     break
 
+    # Checked once more: the sweep may have failed the run while it wrote to its last student.
+    if stopped or not _still_active(job_run):
+        _release_claims(job_run)
+        log_step(
+            job_run=job_run,
+            level=JobLog.Level.ERROR,
+            message="Parent reports send stopped: the run is no longer active",
+            context={"sent": sent, "failed": failed},
+        )
+        job_run.refresh_from_db()
+        return job_run
+
     summary = {**_summary(rows), "sent": sent, "failed": failed, "skipped_already_sent": skipped}
     if test_address:
         summary["letters"] = summary["ready"]
@@ -469,10 +489,25 @@ def enqueue(job_type: str, **kwargs) -> JobRun:
     return job_run
 
 
+_RELEASED = "released: the run stopped before this letter was confirmed"
+
+
+def _release_claims(job_run: JobRun) -> None:
+    NotificationEvent.objects.filter(
+        job_run=job_run, channel=NotificationEvent.Channel.EMAIL, status=NotificationEvent.Status.PENDING
+    ).update(status=NotificationEvent.Status.ERROR, error_message=_RELEASED)
+
+
+def _still_active(job_run: JobRun) -> bool:
+    return JobRun.objects.filter(
+        pk=job_run.pk, status__in=[JobRun.Status.PENDING, JobRun.Status.RUNNING]
+    ).exists()
+
+
 def _refuse_if_sending() -> None:
     """Raise if a send is active; fail the ones too old to still be alive."""
 
-    minutes = int(getattr(settings, "PARENT_SEND_ACTIVE_TIMEOUT_MINUTES", 120))
+    minutes = int(getattr(settings, "PARENT_SEND_ACTIVE_TIMEOUT_MINUTES", 360))
     cutoff = timezone.now() - timedelta(minutes=minutes)
     active = JobRun.objects.filter(
         job_type=JOB_TYPE_SEND, status__in=[JobRun.Status.PENDING, JobRun.Status.RUNNING]
@@ -484,11 +519,14 @@ def _refuse_if_sending() -> None:
             "error": {"type": "abandoned", "message": f"still active after {minutes} minutes"}
         }
         job_run.save(update_fields=["status", "finished_at", "result_json"])
-        # The letter it was in the middle of may or may not have gone; release the claim so the
-        # family is not blocked forever. At most that one letter can go out twice.
-        NotificationEvent.objects.filter(
-            job_run=job_run, channel=NotificationEvent.Channel.EMAIL, status=NotificationEvent.Status.PENDING
-        ).update(status=NotificationEvent.Status.ERROR, error_message="abandoned before the send was confirmed")
+    # Claims of runs that are no longer active: swept just now, failed in the thread before they
+    # could release them, or lost with their connection. The letter each was in the middle of may
+    # or may not have gone; at most that one letter per stopped run can go out twice.
+    NotificationEvent.objects.filter(
+        channel=NotificationEvent.Channel.EMAIL, status=NotificationEvent.Status.PENDING
+    ).exclude(job_run__status__in=[JobRun.Status.PENDING, JobRun.Status.RUNNING]).update(
+        status=NotificationEvent.Status.ERROR, error_message=_RELEASED
+    )
     current = active.filter(started_at__gte=cutoff).order_by("-started_at").first()
     if current is not None:
         raise SendAlreadyRunning(current)
@@ -521,7 +559,8 @@ def _run_in_thread(job_type: str, job_run_id: str) -> None:
         module = SchoolModule.objects.get(pk=params["module_id"])
         class_codes = params.get("class_codes")
         if class_codes is not None and not class_codes:
-            # enqueue never stores an empty list; a run that has one is refused, not widened.
+            # An empty list means the selection, or the school year, has no classes. It is
+            # refused here rather than read as "nothing chosen" and widened to every class.
             raise EmptySelection("the run has no classes")
         runner = run_parent_reports_check if job_type == JOB_TYPE_CHECK else run_parent_reports_send
         extra = (
@@ -547,6 +586,7 @@ def _run_in_thread(job_type: str, job_run_id: str) -> None:
             job_run.finished_at = timezone.now()
             job_run.result_json = {"error": {"type": exc.__class__.__name__, "message": str(exc)[:500]}}
             job_run.save(update_fields=["status", "finished_at", "result_json"])
+            _release_claims(job_run)
         except JobRun.DoesNotExist:
             pass
     finally:

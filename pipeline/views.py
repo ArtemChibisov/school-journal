@@ -358,6 +358,9 @@ def parent_reports(request):
                 job_run
                 and job_run.status not in (JobRun.Status.PENDING, JobRun.Status.RUNNING)
                 and request.user.has_perm("jobs.run_full_pipeline")
+                # A run of a module the form cannot select (another school year) would have its
+                # rows sent as letters for whichever module the form falls back to.
+                and form.fields["module"].queryset.filter(pk=params.get("module_id")).exists()
             ),
             "mail": mail_status(),
         },
