@@ -260,7 +260,13 @@ def ai_criteria_report_target(request):
 def parent_reports(request):
     """Check first, send second. The last step is the one that leaves the school."""
 
-    from pipeline.parent_reports import JOB_TYPE_CHECK, JOB_TYPE_SEND, EmptySelection, enqueue
+    from pipeline.parent_reports import (
+        JOB_TYPE_CHECK,
+        JOB_TYPE_SEND,
+        EmptySelection,
+        SendAlreadyRunning,
+        enqueue,
+    )
 
     if request.method == "POST":
         if not request.user.has_perm("jobs.run_full_pipeline"):
@@ -283,6 +289,11 @@ def parent_reports(request):
                     students=students,
                     initiated_by=request.user if request.user.is_authenticated else None,
                 )
+            except SendAlreadyRunning as running:
+                messages.warning(
+                    request, "Рассылка уже идёт — новая не запущена. Ниже показана текущая рассылка."
+                )
+                return redirect(f"{reverse('pipeline:parent_reports')}?run_id={running.job_run.id}")
             except EmptySelection:
                 form.add_error(
                     None, "Под отмеченные параллели и классы не подходит ни один класс — ничего не запущено."

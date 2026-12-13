@@ -1,10 +1,11 @@
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from django.contrib.auth.models import Permission, User
 from django.core import mail
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from google_integration.drive import MIME_PDF
 from google_integration.fakes import FakeDriveClient
@@ -15,6 +16,7 @@ from pipeline.parent_reports import (
     JOB_TYPE_CHECK,
     JOB_TYPE_SEND,
     EmptySelection,
+    SendAlreadyRunning,
     _run_in_thread,
     class_codes_for,
     enqueue,
@@ -155,6 +157,74 @@ class ParentReportsTests(TestCase):
         self.assertEqual(job_run.params_json["class_codes"], ["4К1"])
         self.assertEqual(job_run.params_json["selected_class_codes"], ["4К1"])
         self.assertEqual(job_run.params_json["parallels"], [4])
+
+    # -- one send at a time ---------------------------------------------------------------
+
+    def _active_send(self, status=JobRun.Status.PENDING, minutes_ago=1):
+        return JobRun.objects.create(
+            job_type=JOB_TYPE_SEND,
+            status=status,
+            started_at=timezone.now() - timedelta(minutes=minutes_ago),
+            params_json={"module_id": self.module.pk, "class_codes": ["2А"]},
+        )
+
+    def test_a_second_send_is_refused_while_one_is_active(self):
+        self._class("2А", 2)
+        for status in (JobRun.Status.PENDING, JobRun.Status.RUNNING):
+            with self.subTest(status=status):
+                active = self._active_send(status=status)
+
+                with patch("pipeline.parent_reports.threading.Thread") as thread:
+                    with self.assertRaises(SendAlreadyRunning) as refused:
+                        enqueue(JOB_TYPE_SEND, module=self.module)
+
+                thread.assert_not_called()
+                self.assertEqual(refused.exception.job_run, active)
+                self.assertEqual(JobRun.objects.filter(job_type=JOB_TYPE_SEND).count(), 1)
+                active.delete()
+
+    def test_a_test_address_send_is_refused_too_while_a_mailing_runs(self):
+        self._class("2А", 2)
+        self._active_send()
+
+        with patch("pipeline.parent_reports.threading.Thread"):
+            with self.assertRaises(SendAlreadyRunning):
+                enqueue(JOB_TYPE_SEND, module=self.module, test_address="me@school.ge")
+
+    def test_a_check_is_not_blocked_by_an_active_send(self):
+        self._class("2А", 2)
+        self._active_send()
+
+        with patch("pipeline.parent_reports.threading.Thread"):
+            job_run = enqueue(JOB_TYPE_CHECK, module=self.module)
+
+        self.assertEqual(job_run.job_type, JOB_TYPE_CHECK)
+
+    @override_settings(PARENT_SEND_ACTIVE_TIMEOUT_MINUTES=60)
+    def test_an_abandoned_send_is_failed_and_does_not_block(self):
+        """A run left behind by a restart never finishes; it must not lock the page forever."""
+
+        self._class("2А", 2)
+        abandoned = self._active_send(minutes_ago=61)
+
+        with patch("pipeline.parent_reports.threading.Thread"):
+            job_run = enqueue(JOB_TYPE_SEND, module=self.module)
+
+        abandoned.refresh_from_db()
+        self.assertEqual(abandoned.status, JobRun.Status.FAILED)
+        self.assertIsNotNone(abandoned.finished_at)
+        self.assertEqual(abandoned.result_json["error"]["type"], "abandoned")
+        self.assertEqual(job_run.status, JobRun.Status.PENDING)
+
+    def test_a_send_is_allowed_once_the_previous_one_finished(self):
+        self._class("2А", 2)
+        self._active_send(status=JobRun.Status.SUCCESS)
+        self._active_send(status=JobRun.Status.FAILED)
+
+        with patch("pipeline.parent_reports.threading.Thread"):
+            job_run = enqueue(JOB_TYPE_SEND, module=self.module)
+
+        self.assertEqual(job_run.status, JobRun.Status.PENDING)
 
     def test_enqueue_with_nothing_ticked_still_covers_every_class(self):
         self._class("2А", 2)
@@ -507,3 +577,11 @@ class ParentReportsPageTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "не подходит ни один класс")
+
+    def test_a_refused_send_points_to_the_run_that_is_still_going(self):
+        active = JobRun.objects.create(job_type=JOB_TYPE_SEND, status=JobRun.Status.RUNNING)
+        with patch("pipeline.parent_reports.enqueue", side_effect=SendAlreadyRunning(active)):
+            response = self.client.post(self.url, {"module": self.module.pk, "send": "1"}, follow=True)
+
+        self.assertRedirects(response, f"{self.url}?run_id={active.id}")
+        self.assertContains(response, "Рассылка уже идёт")

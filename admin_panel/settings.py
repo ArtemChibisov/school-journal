@@ -209,6 +209,9 @@ EMAIL_TIMEOUT = int(env_text("SMTP_TIMEOUT", "30") or 30)
 # A pause between letters, inherited from the legacy mailer: several hundred reports in one
 # run is exactly the shape of traffic a provider throttles.
 EMAIL_SEND_PAUSE_SECONDS = float(env_text("SMTP_SEND_PAUSE", "2") or 2)
+# Only one parent-report send runs at a time. A send still PENDING/RUNNING after this long is
+# taken as abandoned (its worker died) and no longer blocks a new one.
+PARENT_SEND_ACTIVE_TIMEOUT_MINUTES = int(env_text("PARENT_SEND_ACTIVE_TIMEOUT_MINUTES", "120") or 120)
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_BOT_USERNAME = os.getenv("TELEGRAM_BOT_USERNAME", "")
