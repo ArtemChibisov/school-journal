@@ -622,6 +622,30 @@ class ParentReportsTests(TestCase):
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(job_run.status, JobRun.Status.FAILED)
 
+    def test_a_run_swept_on_its_last_student_keeps_the_sweeps_failed_status(self):
+        self._class("2А", 2)
+        self._pdf("2А", "Мария Иванова")
+        self._contact("2А", "Мария Иванова", "mum@mail.ru")
+        job_run = JobRun.objects.create(
+            job_type=JOB_TYPE_SEND, status=JobRun.Status.PENDING, started_at=timezone.now()
+        )
+        real_send = mail.EmailMessage.send
+
+        def send_then_get_swept(message, *args, **kwargs):
+            result = real_send(message, *args, **kwargs)
+            JobRun.objects.filter(pk=job_run.pk).update(
+                status=JobRun.Status.FAILED, result_json={"error": {"type": "abandoned"}}
+            )
+            return result
+
+        with patch("pipeline.parent_reports.EmailMessage.send", send_then_get_swept):
+            self._send(job_run=job_run)
+
+        job_run.refresh_from_db()
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(job_run.status, JobRun.Status.FAILED)
+        self.assertEqual(job_run.result_json["error"]["type"], "abandoned")
+
     def test_a_selection_of_only_inactive_classes_is_refused(self):
         self._class("2А", 2)
         ClassGroup.objects.create(
@@ -880,3 +904,16 @@ class ParentReportsPageTests(TestCase):
 
         self.client.post(self.url, {"module": self.module.pk, "send": "1", "class_codes": ["2Б"]})
         self.assertEqual(self.started[-1][1]["class_codes"], ["2Б"])
+
+    def test_a_stored_class_spelt_differently_in_the_roster_stays_ticked(self):
+        """The roster may now say 2а for 2А; the restriction must not vanish from the form."""
+
+        job_run = self._run(
+            JOB_TYPE_CHECK, module_id=self.module.pk, class_codes=["2а"], selected_class_codes=["2а"],
+            parallels=[], test_address="", resend=False, students=[],
+        )
+
+        page = self.client.get(self.url, {"run_id": job_run.id})
+
+        self.assertEqual(page.context["form"]["class_codes"].value(), ["2а"])
+        self.assertContains(page, 'value="2а"')

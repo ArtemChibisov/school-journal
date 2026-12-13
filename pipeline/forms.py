@@ -193,19 +193,21 @@ class ParentReportsForm(forms.Form):
         self.fields["class_codes"].choices = [
             (group.class_code, group.class_code) for group in groups
         ]
-        self._keep_stored_choices(school_year)
+        self._keep_stored_choices()
 
         self.fields["module"].widget.attrs.setdefault("class", "form-select")
         for name in ("parallels", "class_codes", "resend"):
             self.fields[name].widget.attrs.setdefault("class", "form-check-input")
         self.fields["test_address"].widget.attrs.setdefault("class", "form-control")
 
-    def _keep_stored_choices(self, school_year) -> None:
-        """Keep a ticked class or parallel that is no longer active as its own box.
+    def _keep_stored_choices(self) -> None:
+        """Keep a ticked class or parallel that is not among today's choices as its own box.
 
+        It may have become inactive, or the roster may now spell it differently (`2а` for `2А`).
         Without the box the selection a run was made with silently disappears, the form posts no
-        restriction, and "nothing ticked" means every class. With it the box stays ticked and the
-        run resolves to no class, which is refused (`EmptySelection`) rather than widened.
+        restriction, and "nothing ticked" means every class. With it the box stays ticked, and
+        `class_codes_for` resolves it case-insensitively to an active class, or to none, which is
+        refused (`EmptySelection`) rather than widened.
         """
 
         def wanted(name: str) -> set[str]:
@@ -214,16 +216,11 @@ class ParentReportsForm(forms.Form):
                 values += self.data.getlist(self.add_prefix(name))
             return {str(value) for value in values}
 
-        inactive = {
-            group.class_code
-            for group in ClassGroup.objects.filter(school_year=school_year)
-            if not group.is_active
-        } if school_year else set()
         known = {code for code, _ in self.fields["class_codes"].choices}
         self.fields["class_codes"].choices += [
-            (code, f"{code} (класс неактивен)")
+            (code, f"{code} (нет среди активных классов)")
             for code in sorted(wanted("class_codes") - known)
-            if code in inactive
+            if code.strip()
         ]
         known = {value for value, _ in self.fields["parallels"].choices}
         self.fields["parallels"].choices += [

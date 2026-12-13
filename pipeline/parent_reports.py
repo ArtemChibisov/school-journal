@@ -437,7 +437,8 @@ def run_parent_reports_send(
                 if test_address:
                     break
 
-    if stopped:
+    # Checked once more: the sweep may have failed the run while it wrote to its last student.
+    if stopped or not _still_active(job_run):
         _release_claims(job_run)
         log_step(
             job_run=job_run,
