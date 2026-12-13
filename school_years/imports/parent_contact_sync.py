@@ -69,11 +69,18 @@ def sync_contacts(school_year: SchoolYear, parsed) -> dict:
     for row in parsed.rows:
         by_class.setdefault(row.class_code, []).append(row)
 
+    # Read off the issues themselves: a class whose every row is broken has no parsed row at
+    # all, and would otherwise look like a class whose students all left.
+    broken = {
+        comparison_key(issue.class_code): issue.class_code
+        for issue in parsed.issues.critical()
+        if issue.class_code.strip()
+    }
+
     seen_keys: set[tuple[str, str]] = set()
 
     for class_code, rows in sorted(by_class.items()):
-        if parsed.issues.has_critical_for_class(class_code):
-            summary["classes_skipped"].append(class_code)
+        if comparison_key(class_code) in broken:
             continue
         if comparison_key(class_code) not in known:
             # Imported anyway: the roster may simply not be loaded yet, and refusing the
@@ -115,11 +122,13 @@ def sync_contacts(school_year: SchoolYear, parsed) -> dict:
             contact.save(update_fields=[*fields, "updated_at"])
             summary["updated"] += 1
 
+    summary["classes_skipped"] = sorted(broken.values())
+
     for contact in ParentContact.objects.filter(is_active=True):
         key = (comparison_key(contact.class_code), comparison_key(contact.student_name))
         if key in seen_keys:
             continue
-        if contact.class_code and contact.class_code in summary["classes_skipped"]:
+        if contact.class_code and comparison_key(contact.class_code) in broken:
             continue
         contact.is_active = False
         contact.save(update_fields=["is_active", "updated_at"])

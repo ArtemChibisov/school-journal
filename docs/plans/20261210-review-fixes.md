@@ -306,13 +306,13 @@
 - Modify: `school_years/imports/parent_contact_sync.py` (around lines 122-124)
 - Modify: `school_years/tests/`
 
-- [ ] write failing test: workbook with a valid row for one class and a row without a student name for a second class
+- [x] write failing test: workbook with a valid row for one class and a row without a student name for a second class
       deactivates every contact of the second class
-- [ ] collect classes with critical issues from the parse issues themselves, not only from parsed rows,
+- [x] collect classes with critical issues from the parse issues themselves, not only from parsed rows,
       and exclude them from deactivation, comparing with `comparison_key` on both sides
-- [ ] write tests for a class with only invalid rows, for case/spacing differences in class codes, and
+- [x] write tests for a class with only invalid rows, for case/spacing differences in class codes, and
       for normal deactivation still working
-- [ ] run tests - must pass before next task
+- [x] run tests - must pass before next task
 
 ### Task 8: Add Celery with a Redis broker and a generic job task
 

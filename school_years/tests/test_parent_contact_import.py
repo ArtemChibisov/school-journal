@@ -194,6 +194,62 @@ class ImportTests(TestCase):
 
         self.assertEqual(job_run.result_json["sync"]["unchanged"], 1)
 
+    def _active(self, class_code):
+        return sorted(
+            c.student_name for c in ParentContact.objects.filter(class_code=class_code, is_active=True)
+        )
+
+    def test_a_class_whose_only_rows_are_broken_keeps_its_contacts(self):
+        """Its rows failed to parse, so its students are missing from the table, not gone."""
+
+        self._import(
+            [
+                ["4А", "Мария Иванова", "a@mail.ru", "", "TRUE", ""],
+                ["4К1", "Пётр Быков", "b@mail.ru", "", "TRUE", ""],
+            ]
+        )
+
+        job_run = self._import(
+            [
+                ["4А", "Мария Иванова", "a@mail.ru", "", "TRUE", ""],
+                ["4К1", "", "b@mail.ru", "", "TRUE", ""],
+            ]
+        )
+
+        self.assertEqual(self._active("4К1"), ["Пётр Быков"])
+        self.assertIn("4К1", job_run.result_json["sync"]["classes_skipped"])
+        self.assertEqual(job_run.result_json["sync"]["deactivated"], 0)
+
+    def test_a_broken_class_is_protected_whatever_the_case_or_spacing_of_its_code(self):
+        self._import([["4К1", "Пётр Быков", "b@mail.ru", "", "TRUE", ""]])
+
+        self._import(
+            [
+                ["4А", "Мария Иванова", "a@mail.ru", "", "TRUE", ""],
+                [" 4к1 ", "Пётр Быков", "not-an-address", "", "TRUE", ""],
+            ]
+        )
+
+        self.assertEqual(self._active("4К1"), ["Пётр Быков"])
+
+    def test_a_healthy_class_still_switches_off_who_left(self):
+        self._import(
+            [
+                ["4А", "Мария Иванова", "a@mail.ru", "", "TRUE", ""],
+                ["4А", "Анна Белова", "c@mail.ru", "", "TRUE", ""],
+                ["4К1", "Пётр Быков", "b@mail.ru", "", "TRUE", ""],
+            ]
+        )
+
+        self._import(
+            [
+                ["4А", "Мария Иванова", "a@mail.ru", "", "TRUE", ""],
+                ["4К1", "", "b@mail.ru", "", "TRUE", ""],
+            ]
+        )
+
+        self.assertEqual(self._active("4А"), ["Мария Иванова"])
+
     def test_a_student_who_left_the_table_is_switched_off_not_deleted(self):
         self._import([["4А", "Мария Иванова", "a@mail.ru", "", "TRUE", ""]])
         self._import([["4А", "Пётр Быков", "b@mail.ru", "", "TRUE", ""]])
