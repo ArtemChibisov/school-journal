@@ -13,6 +13,7 @@ from django.utils import timezone
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
 from journal_links.models import ClassSheetLink
+from school_years.models import ClassRegister
 from pipeline.legacy_docx import LegacyDocxGenerator
 from pipeline.services_upload import extract_drive_folder_id, upload_docx_files_to_drive_folder
 from validation.job_runner import fetch_workbook_for_link
@@ -58,10 +59,12 @@ def _params(
     module_dates: str,
     school_year: str,
     assistant_principal: str,
+    class_register_id: int | None = None,
 ) -> dict[str, Any]:
     return {
         "class_code": link.class_code,
         "class_sheet_link_id": link.id,
+        "class_register_id": class_register_id,
         "drive_folder_url": drive_folder_url,
         "drive_folder_id": drive_folder_id,
         "module_number": module_number,
@@ -140,9 +143,29 @@ def _run_prepare_student_review_reports_thread(job_run_id: str) -> None:
         close_old_connections()
 
 
+def _journal(*, class_sheet_link_id: int | None, class_register_id: int | None) -> ClassSheetLink:
+    """The journal to read, as the link object the download helpers take.
+
+    A module run passes the module's own `ClassRegister`. The legacy `ClassSheetLink` holds one
+    journal per class - whichever register was attached last - so reading it for module 1 after
+    module 2 was attached would build module 1's reports from module 2's grades. The register is
+    wrapped in an unsaved link because that is all the download helpers read.
+    """
+
+    if class_register_id is not None:
+        register = ClassRegister.objects.select_related("class_group").get(id=class_register_id)
+        return ClassSheetLink(
+            class_code=register.class_group.class_code,
+            subject_name="",
+            google_sheet_url=register.google_sheet_url,
+        )
+    return ClassSheetLink.objects.get(id=class_sheet_link_id, is_active=True)
+
+
 def run_prepare_student_review_reports_job(
     *,
-    class_sheet_link_id: int,
+    class_sheet_link_id: int | None = None,
+    class_register_id: int | None = None,
     drive_folder_url: str,
     module_number: int,
     module_dates: str,
@@ -152,7 +175,7 @@ def run_prepare_student_review_reports_job(
     job_run: JobRun | None = None,
     generator: LegacyDocxGenerator | None = None,
 ) -> JobRun:
-    link = ClassSheetLink.objects.get(id=class_sheet_link_id, is_active=True)
+    link = _journal(class_sheet_link_id=class_sheet_link_id, class_register_id=class_register_id)
     drive_folder_id = extract_drive_folder_id(drive_folder_url)
     params = _params(
         link=link,
@@ -162,6 +185,7 @@ def run_prepare_student_review_reports_job(
         module_dates=module_dates,
         school_year=school_year,
         assistant_principal=assistant_principal,
+        class_register_id=class_register_id,
     )
 
     if job_run is None:
