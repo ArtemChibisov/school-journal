@@ -111,3 +111,22 @@ def send_telegram(
                 time.sleep(1)
 
     raise TelegramSendError(f"Failed to send Telegram message after {attempts} attempts: {last_error}")
+
+def set_telegram_webhook(*, url: str, secret: str, timeout: int = 10) -> dict:
+    """Register `url` as the bot's webhook; Telegram will send `secret` with every update."""
+
+    token = getattr(settings, "TELEGRAM_BOT_TOKEN", "")
+    if not token:
+        raise TelegramSendError("TELEGRAM_BOT_TOKEN is not configured")
+
+    data = parse.urlencode({"url": url, "secret_token": secret}).encode("utf-8")
+    req = request.Request(f"https://api.telegram.org/bot{token}/setWebhook", data=data, method="POST")
+    req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    try:
+        with request.urlopen(req, timeout=timeout) as resp:
+            parsed = json.loads(resp.read().decode("utf-8"))
+    except (error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        raise TelegramSendError(f"setWebhook request failed: {exc}") from exc
+    if not parsed.get("ok"):
+        raise TelegramSendError(parsed.get("description", "Unknown Telegram API error"))
+    return parsed

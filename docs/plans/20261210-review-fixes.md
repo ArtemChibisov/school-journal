@@ -176,17 +176,22 @@
 - Create: `notifications/management/commands/set_telegram_webhook.py`
 - Modify: `notifications/tests/` (webhook tests)
 - Modify: `.env.example`, `.env.production.example`
+- ➕ Create: `admin_panel/env_checks.py` (startup check, testable without importing settings)
+- ➕ Modify: `notifications/services.py` (`set_telegram_webhook`), `docs/migration_runbook.md`
 
-- [ ] write failing tests: a POST without or with a wrong `X-Telegram-Bot-Api-Secret-Token` gets 403 and
+- [x] write failing tests: a POST without or with a wrong `X-Telegram-Bot-Api-Secret-Token` gets 403 and
       changes nothing; an unknown chat typing an unlinked teacher's name does not bind it
-- [ ] add `TELEGRAM_WEBHOOK_SECRET` and `TELEGRAM_WEBHOOK_URL`; reject requests whose header does not
+      (`notifications/tests/test_webhook_auth.py`; before the fix: 200 and `registered_by_name`)
+- [x] add `TELEGRAM_WEBHOOK_SECRET` and `TELEGRAM_WEBHOOK_URL`; reject requests whose header does not
       match (`hmac.compare_digest`); refuse to start in production with a bot token but no secret
-- [ ] remove the bind-by-typed-name branch (`notifications/views.py:307-338`) and change the `/start`
+      (`ImproperlyConfigured` from settings; with no secret configured the webhook refuses every call)
+- [x] remove the bind-by-typed-name branch (`notifications/views.py:307-338`) and change the `/start`
       reply without a token (`:273-279`), which still asks for a name, to "use the personal link from
       the administrator"
-- [ ] add `set_telegram_webhook` calling `setWebhook` with `TELEGRAM_WEBHOOK_URL` and the secret
-- [ ] write tests for the command (Telegram API mocked) and for deep-link registration still working
-- [ ] run tests - must pass before next task
+- [x] add `set_telegram_webhook` calling `setWebhook` with `TELEGRAM_WEBHOOK_URL` and the secret
+- [x] write tests for the command (Telegram API mocked) and for deep-link registration still working
+      (`notifications/tests/test_set_telegram_webhook.py`; existing webhook tests now send the header)
+- [x] run tests - must pass before next task: 986 tests OK on SQLite and Postgres
 
 ### Task 2: Treat a selection that resolves to no class as an error, and store the raw selection
 

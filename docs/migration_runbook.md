@@ -207,7 +207,9 @@ https://reports.projector-school.info/links/google/oauth/callback/
 Telegram, перерегистрация адреса бота:
 
 ```bash
-curl -sS "https://api.telegram.org/bot<ТОКЕН>/setWebhook?url=https://reports.projector-school.info/telegram/webhook/"
+# TELEGRAM_WEBHOOK_URL=https://reports.projector-school.info/telegram/webhook/ and
+# TELEGRAM_WEBHOOK_SECRET must be set in .env first
+docker compose -f docker-compose.server.yml exec web python manage.py set_telegram_webhook
 ```
 
 Проверка:
