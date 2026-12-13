@@ -33,6 +33,12 @@ logger = logging.getLogger(__name__)
 REGISTRY: dict[str, str] = {
     "parent_reports_check": "pipeline.parent_reports:run_check_job",
     "parent_reports_send": "pipeline.parent_reports:run_send_job",
+    "module_review_reports": "pipeline.module_review_reports:run_queued_job",
+    "module_pdf_reports": "pipeline.module_pdf_reports:run_queued_job",
+    "module_pdf_scan": "pipeline.module_pdf_scan:run_queued_job",
+    "prepare_student_review_reports": "pipeline.student_review_reports:run_queued_job",
+    "ai_criteria_class_review": "pipeline.ai_criteria_review:run_queued_job",
+    "descriptor_criteria_fill_check": "validation.descriptor_criteria_fill:run_queued_job",
 }
 
 # Error messages of letter claims released without knowing whether SMTP took the letter. The run

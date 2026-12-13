@@ -323,15 +323,14 @@ class DescriptorCriteriaFillJobTests(TestCase):
         self.assertEqual(job_run.result_json["report"]["status"], "failed")
         self.assertTrue(job_run.logs.filter(message="Report update failed").exists())
 
-    def test_enqueue_creates_pending_job_and_starts_worker(self):
-        with patch("validation.descriptor_criteria_fill.threading.Thread") as thread_cls:
+    def test_enqueue_creates_pending_job_and_queues_it(self):
+        with patch("validation.descriptor_criteria_fill.queue_job") as queue_job:
             job_run = enqueue_descriptor_criteria_fill_check_job(class_code="7A")
 
         self.assertEqual(job_run.status, JobRun.Status.PENDING)
         self.assertEqual(job_run.params_json, {"class_code": "7A", "all_active": True, "trigger": "manual"})
         self.assertTrue(job_run.logs.filter(message="Descriptor/criteria fill check queued").exists())
-        thread_cls.assert_called_once()
-        thread_cls.return_value.start.assert_called_once()
+        queue_job.assert_called_once_with(job_run)
 
 
 class DescriptorCriteriaFillViewTests(TestCase):

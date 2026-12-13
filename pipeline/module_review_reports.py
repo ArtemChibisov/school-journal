@@ -24,13 +24,12 @@ screen, and removed only if the завуч asked for it.
 
 from __future__ import annotations
 
-import threading
 
-from django.db import close_old_connections
 from django.utils import timezone
 
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
+from jobs.tasks import queue_job
 from journal_links.models import ClassSheetLink
 from school_years.models import ClassGroup, ClassRegister, SchoolModule
 from google_integration.drive import MIME_FOLDER, ensure_shared
@@ -193,42 +192,20 @@ def enqueue_module_review_reports_job(
         context={"module": str(module), "classes": class_codes or "все классы"},
     )
 
-    thread = threading.Thread(
-        target=_run_in_thread,
-        args=(str(job_run.id), module.pk, class_codes, remove_extra_files),
-        daemon=True,
-    )
-    thread.start()
+    queue_job(job_run)
     return job_run
 
 
-def _run_in_thread(
-    job_run_id: str,
-    module_id: int,
-    class_codes: list[str] | None,
-    remove_extra_files: bool = False,
-) -> None:
-    close_old_connections()
-    try:
-        job_run = JobRun.objects.get(id=job_run_id)
-        module = SchoolModule.objects.get(pk=module_id)
-        run_module_review_reports_job(
-            module=module,
-            class_codes=class_codes,
-            remove_extra_files=remove_extra_files,
-            job_run=job_run,
-        )
-    except Exception as exc:  # noqa: BLE001
-        try:
-            job_run = JobRun.objects.get(id=job_run_id)
-            job_run.status = JobRun.Status.FAILED
-            job_run.finished_at = timezone.now()
-            job_run.result_json = {"error": {"type": exc.__class__.__name__, "message": str(exc)[:500]}}
-            job_run.save(update_fields=["status", "finished_at", "result_json"])
-        except JobRun.DoesNotExist:
-            pass
-    finally:
-        close_old_connections()
+def run_queued_job(job_run: JobRun) -> JobRun:
+    """Adapter for `jobs.tasks.run_job`. An empty class list means every class, as before."""
+
+    params = job_run.params_json or {}
+    return run_module_review_reports_job(
+        module=SchoolModule.objects.get(pk=params["module_id"]),
+        class_codes=list(params.get("class_codes") or []) or None,
+        remove_extra_files=bool(params.get("remove_extra_files")),
+        job_run=job_run,
+    )
 
 
 def run_module_review_reports_job(
