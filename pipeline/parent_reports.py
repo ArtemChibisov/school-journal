@@ -23,20 +23,20 @@ a provider throttles.
 from __future__ import annotations
 
 import hashlib
-import threading
 import time
 
 from django.conf import settings
 from django.core.mail import EmailMessage
 from datetime import timedelta
 
-from django.db import IntegrityError, close_old_connections, transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from google_integration.drive import MIME_PDF
 from google_integration.errors import GoogleIntegrationError
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
+from jobs.tasks import queue_job
 from notifications.models import NotificationEvent
 from school_years.models import ClassGroup, SchoolModule, SchoolYear
 from school_years.report_folders import find_report_folder
@@ -466,7 +466,11 @@ def run_parent_reports_send(
 
 
 def enqueue(job_type: str, **kwargs) -> JobRun:
-    """Start a run in the background, the way the other long jobs are started."""
+    """Create a PENDING run and queue it for the worker (`jobs.tasks.run_job`).
+
+    The run is published only once this transaction commits, so the worker never looks for a run
+    that does not exist yet, and a refused send (`SendAlreadyRunning`) publishes nothing.
+    """
 
     module = kwargs["module"]
     students = list(kwargs.get("students") or [])
@@ -485,7 +489,7 @@ def enqueue(job_type: str, **kwargs) -> JobRun:
             SchoolYear.objects.select_for_update().get(pk=module.school_year_id)
             _refuse_if_sending()
         job_run = _create_pending(job_type, module, codes, students, selected_class_codes, parallels, kwargs)
-    threading.Thread(target=_run_in_thread, args=(job_type, str(job_run.id)), daemon=True).start()
+        queue_job(job_run)
     return job_run
 
 
@@ -551,43 +555,37 @@ def _create_pending(job_type, module, codes, students, selected_class_codes, par
     )
 
 
-def _run_in_thread(job_type: str, job_run_id: str) -> None:
-    close_old_connections()
-    try:
-        job_run = JobRun.objects.get(id=job_run_id)
-        params = job_run.params_json or {}
-        module = SchoolModule.objects.get(pk=params["module_id"])
-        class_codes = params.get("class_codes")
-        if class_codes is not None and not class_codes:
-            # An empty list means the selection, or the school year, has no classes. It is
-            # refused here rather than read as "nothing chosen" and widened to every class.
-            raise EmptySelection("the run has no classes")
-        runner = run_parent_reports_check if job_type == JOB_TYPE_CHECK else run_parent_reports_send
-        extra = (
-            {}
-            if job_type == JOB_TYPE_CHECK
-            else {
-                "resend": bool(params.get("resend")),
-                "test_address": str(params.get("test_address") or ""),
-                "students": list(params.get("students") or []),
-            }
-        )
-        runner(
-            module=module,
-            class_codes=class_codes,
-            job_run=job_run,
-            initiated_by=job_run.initiated_by,
-            **extra,
-        )
-    except Exception as exc:  # noqa: BLE001
-        try:
-            job_run = JobRun.objects.get(id=job_run_id)
-            job_run.status = JobRun.Status.FAILED
-            job_run.finished_at = timezone.now()
-            job_run.result_json = {"error": {"type": exc.__class__.__name__, "message": str(exc)[:500]}}
-            job_run.save(update_fields=["status", "finished_at", "result_json"])
-            _release_claims(job_run)
-        except JobRun.DoesNotExist:
-            pass
-    finally:
-        close_old_connections()
+def _params_for_runner(job_run: JobRun) -> tuple[SchoolModule, list[str] | None]:
+    params = job_run.params_json or {}
+    module = SchoolModule.objects.get(pk=params["module_id"])
+    class_codes = params.get("class_codes")
+    if class_codes is not None and not class_codes:
+        # An empty list means the selection, or the school year, has no classes. It is
+        # refused here rather than read as "nothing chosen" and widened to every class.
+        raise EmptySelection("the run has no classes")
+    return module, class_codes
+
+
+def run_check_job(job_run: JobRun) -> JobRun:
+    """Adapter for `jobs.tasks.run_job`: a check rebuilt from the run's own params."""
+
+    module, class_codes = _params_for_runner(job_run)
+    return run_parent_reports_check(
+        module=module, class_codes=class_codes, job_run=job_run, initiated_by=job_run.initiated_by
+    )
+
+
+def run_send_job(job_run: JobRun) -> JobRun:
+    """Adapter for `jobs.tasks.run_job`: a send rebuilt from the run's own params."""
+
+    module, class_codes = _params_for_runner(job_run)
+    params = job_run.params_json or {}
+    return run_parent_reports_send(
+        module=module,
+        class_codes=class_codes,
+        resend=bool(params.get("resend")),
+        test_address=str(params.get("test_address") or ""),
+        students=list(params.get("students") or []),
+        job_run=job_run,
+        initiated_by=job_run.initiated_by,
+    )

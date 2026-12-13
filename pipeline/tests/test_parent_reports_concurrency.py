@@ -39,7 +39,7 @@ class ParentSendRaceTests(TransactionTestCase):
             finally:
                 connection.close()
 
-        with patch("pipeline.parent_reports._run_in_thread"):
+        with patch("pipeline.parent_reports.queue_job"):
             threads = [threading.Thread(target=click) for _ in range(2)]
             for thread in threads:
                 thread.start()

@@ -30,7 +30,10 @@ from notifications.models import NotificationEvent
 logger = logging.getLogger(__name__)
 
 # job_type -> "module.path:adapter". Imported lazily, when a run of that type is taken.
-REGISTRY: dict[str, str] = {}
+REGISTRY: dict[str, str] = {
+    "parent_reports_check": "pipeline.parent_reports:run_check_job",
+    "parent_reports_send": "pipeline.parent_reports:run_send_job",
+}
 
 # Error messages of letter claims released without knowing whether SMTP took the letter. The run
 # page lists those students: their families may have the letter, or may not.
