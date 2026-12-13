@@ -463,14 +463,17 @@
 - Modify: `pipeline/job_runner.py` (single home of `_collect_links`)
 - Modify: matching tests
 
-- [ ] write failing tests: `GOOGLE_ACCESS_MODE=service_account` fails every workbook fetch; a `/app/...`
+- [x] write failing tests: `GOOGLE_ACCESS_MODE=service_account` fails every workbook fetch; a `/app/...`
       token path outside Docker is not remapped
-- [ ] remove the local access-mode parser; use `google_integration.credentials.get_access_mode()` and
+- [x] remove the local access-mode parser; use `google_integration.credentials.get_access_mode()` and
       `build_credentials()`, download through `AuthorizedSession` for `oauth_owner` and `service_account`
-- [ ] delete the duplicate `fetch_workbook_for_link` and import `_collect_links` from `pipeline/job_runner.py`
-- [ ] replace the other `from_authorized_user_file` copies with `build_credentials(scopes)`
-- [ ] write tests for all three access modes and for the path mapping
-- [ ] run tests - must pass before next task
+- [x] delete the duplicate `fetch_workbook_for_link` and import `_collect_links` from `pipeline/job_runner.py`
+- [x] replace the other `from_authorized_user_file` copies with `build_credentials(scopes)`
+      All of them use the default scopes (drive + spreadsheets): the OAuth token is granted exactly those,
+      and asking a refresh for a narrower set is not worth the risk. Journal reading without
+      `GOOGLE_ACCESS_MODE` now defaults to `oauth_owner`, like the rest of the app (both env templates set it)
+- [x] write tests for all three access modes and for the path mapping
+- [x] run tests - must pass before next task
 
 ### Task 15: Keep paid AI results when a later row fails
 

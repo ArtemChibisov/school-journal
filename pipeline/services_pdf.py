@@ -11,7 +11,6 @@ from typing import Iterable
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
 
-GOOGLE_DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive"]
 MIME_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 MIME_GOOGLE_DOC = "application/vnd.google-apps.document"
 MIME_PDF = "application/pdf"
@@ -51,46 +50,19 @@ def _normalize_docx_inputs(docx_files: Iterable[dict | str]) -> list[dict]:
     return normalized
 
 
-def _require_env_path(var_name: str) -> Path:
-    raw = (os.getenv(var_name) or "").strip()
-    if not raw:
-        raise PdfConversionError(f"{var_name} is required for google pdf conversion mode")
-
-    path = Path(raw)
-    if not path.exists():
-        raise PdfConversionError(f"{var_name} does not exist: {path}")
-    return path
-
-
 def _build_google_drive_service():
-    mode = (os.getenv("GOOGLE_ACCESS_MODE") or "oauth_owner").strip().lower()
-    if mode not in {"oauth_owner", "service_account"}:
-        raise PdfConversionError("GOOGLE_ACCESS_MODE must be oauth_owner or service_account")
+    """The drive API client as the configured account (`google_integration.credentials`)."""
 
     from googleapiclient.discovery import build
 
-    if mode == "oauth_owner":
-        token_path = _require_env_path("GOOGLE_OAUTH_TOKEN_PATH")
-        _require_env_path("GOOGLE_OAUTH_CLIENT_SECRET_PATH")
+    from google_integration import credentials
+    from google_integration.errors import GoogleIntegrationError
 
-        from google.auth.transport.requests import Request
-        from google.oauth2.credentials import Credentials
-
-        creds = Credentials.from_authorized_user_file(str(token_path), GOOGLE_DRIVE_SCOPES)
-        if not creds.valid:
-            if creds.expired and creds.refresh_token:
-                creds.refresh(Request())
-                token_path.write_text(creds.to_json(), encoding="utf-8")
-            else:
-                raise PdfConversionError("OAuth token is invalid and cannot be refreshed")
-    else:
-        creds_path = _require_env_path("GOOGLE_SERVICE_ACCOUNT_JSON_PATH")
-        from google.oauth2 import service_account
-
-        creds = service_account.Credentials.from_service_account_file(str(creds_path), scopes=GOOGLE_DRIVE_SCOPES)
-
+    try:
+        creds = credentials.build_credentials()
+    except GoogleIntegrationError as exc:
+        raise PdfConversionError(exc.user_message) from exc
     return build("drive", "v3", credentials=creds, cache_discovery=False)
-
 
 def _resolve_local_converter_bin() -> str:
     configured = (os.getenv("LIBREOFFICE_BIN") or "").strip()
