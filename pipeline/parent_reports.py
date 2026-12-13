@@ -30,7 +30,7 @@ from django.conf import settings
 from django.core.mail import EmailMessage
 from datetime import timedelta
 
-from django.db import close_old_connections, transaction
+from django.db import IntegrityError, close_old_connections, transaction
 from django.utils import timezone
 
 from google_integration.drive import MIME_PDF
@@ -147,10 +147,29 @@ def _letter_key(*, module: SchoolModule, class_code: str, student: str, address:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _already_sent(key: str) -> bool:
-    return NotificationEvent.objects.filter(
+def _already_sent(key: str, *, job_run: JobRun | None = None) -> bool:
+    sent = NotificationEvent.objects.filter(
         payload_hash=key, channel=NotificationEvent.Channel.EMAIL, status=NotificationEvent.Status.SENT
-    ).exists()
+    )
+    if job_run is not None:
+        sent = sent.filter(job_run=job_run)
+    return sent.exists()
+
+
+def _claim(job_run: JobRun, *, student: str, key: str) -> NotificationEvent | None:
+    """Reserve one letter before SMTP is contacted; None when another runner holds it."""
+
+    try:
+        with transaction.atomic():
+            return NotificationEvent.objects.create(
+                job_run=job_run,
+                teacher_name=student,
+                channel=NotificationEvent.Channel.EMAIL,
+                status=NotificationEvent.Status.PENDING,
+                payload_hash=key,
+            )
+    except IntegrityError:
+        return None
 
 
 def scan_class(drive, module: SchoolModule, class_code: str) -> dict:
@@ -360,7 +379,14 @@ def run_parent_reports_send(
                     student=student["student"],
                     address=address,
                 )
-                if not resend and _already_sent(key):
+                claim = _claim(job_run, student=student["student"], key=key)
+                if claim is None:
+                    skipped += 1
+                    continue
+                # Without resend, a letter sent by any run is skipped; with resend, only one this
+                # same run already sent (the run was started again after a crash).
+                if _already_sent(key, job_run=job_run if resend else None):
+                    claim.delete()
                     skipped += 1
                     continue
 
@@ -378,14 +404,9 @@ def run_parent_reports_send(
                     message.send(fail_silently=False)
                 except Exception as exc:  # noqa: BLE001
                     failed += 1
-                    NotificationEvent.objects.create(
-                        job_run=job_run,
-                        teacher_name=student["student"],
-                        channel=NotificationEvent.Channel.EMAIL,
-                        status=NotificationEvent.Status.ERROR,
-                        payload_hash=key,
-                        error_message=str(exc)[:500],
-                    )
+                    claim.status = NotificationEvent.Status.ERROR
+                    claim.error_message = str(exc)[:500]
+                    claim.save(update_fields=["status", "error_message"])
                     log_step(
                         job_run=job_run,
                         level=JobLog.Level.ERROR,
@@ -399,19 +420,10 @@ def run_parent_reports_send(
                     continue
 
                 sent += 1
-                # Recorded against the real address even in a test run, so a test cannot make
-                # the system believe a family has been written to.
-                NotificationEvent.objects.create(
-                    job_run=job_run,
-                    teacher_name=student["student"],
-                    channel=NotificationEvent.Channel.EMAIL,
-                    status=(
-                        NotificationEvent.Status.SENT
-                        if not test_address
-                        else NotificationEvent.Status.SKIPPED
-                    ),
-                    payload_hash=key,
-                )
+                # Claimed against the real address even in a test run, and released as SKIPPED,
+                # so a test cannot make the system believe a family has been written to.
+                claim.status = NotificationEvent.Status.SKIPPED if test_address else NotificationEvent.Status.SENT
+                claim.save(update_fields=["status"])
                 if pause:
                     time.sleep(pause)
                 if test_address:
@@ -472,6 +484,11 @@ def _refuse_if_sending() -> None:
             "error": {"type": "abandoned", "message": f"still active after {minutes} minutes"}
         }
         job_run.save(update_fields=["status", "finished_at", "result_json"])
+        # The letter it was in the middle of may or may not have gone; release the claim so the
+        # family is not blocked forever. At most that one letter can go out twice.
+        NotificationEvent.objects.filter(
+            job_run=job_run, channel=NotificationEvent.Channel.EMAIL, status=NotificationEvent.Status.PENDING
+        ).update(status=NotificationEvent.Status.ERROR, error_message="abandoned before the send was confirmed")
     current = active.filter(started_at__gte=cutoff).order_by("-started_at").first()
     if current is not None:
         raise SendAlreadyRunning(current)

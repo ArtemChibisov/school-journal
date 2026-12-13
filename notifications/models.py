@@ -54,6 +54,7 @@ class NotificationEvent(models.Model):
         EMAIL = "email", "Email"
 
     class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
         SENT = "sent", "Sent"
         SKIPPED = "skipped", "Skipped"
         ERROR = "error", "Error"
@@ -74,6 +75,15 @@ class NotificationEvent(models.Model):
         ordering = ["-sent_at"]
         indexes = [
             models.Index(fields=["job_run", "teacher_name"]),
+        ]
+        constraints = [
+            # A parent letter is claimed (PENDING) before SMTP is contacted; a second runner
+            # trying to claim the same letter hits this and skips it.
+            models.UniqueConstraint(
+                fields=["payload_hash"],
+                condition=models.Q(channel="email", status="pending"),
+                name="uniq_pending_email_claim",
+            )
         ]
 
     def __str__(self) -> str:

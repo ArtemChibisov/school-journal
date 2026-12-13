@@ -17,6 +17,7 @@ from pipeline.parent_reports import (
     JOB_TYPE_SEND,
     EmptySelection,
     SendAlreadyRunning,
+    _letter_key,
     _run_in_thread,
     class_codes_for,
     enqueue,
@@ -440,6 +441,113 @@ class ParentReportsTests(TestCase):
         self._send()
 
         self.assertEqual([m.to[0] for m in mail.outbox], ["mum@mail.ru"])
+
+    # -- claiming each letter before SMTP --------------------------------------------------
+
+    def _key(self, class_code, student, address):
+        return _letter_key(module=self.module, class_code=class_code, student=student, address=address)
+
+    def _email_events(self, **filters):
+        return NotificationEvent.objects.filter(channel=NotificationEvent.Channel.EMAIL, **filters)
+
+    def test_a_letter_another_run_has_claimed_is_not_sent_again(self):
+        """Two runners on the same family: the one that claimed the letter first sends it."""
+
+        self._class("2А", 2)
+        self._pdf("2А", "Мария Иванова")
+        self._contact("2А", "Мария Иванова", "mum@mail.ru")
+        other = JobRun.objects.create(job_type=JOB_TYPE_SEND, status=JobRun.Status.RUNNING)
+        NotificationEvent.objects.create(
+            job_run=other,
+            teacher_name="Мария Иванова",
+            channel=NotificationEvent.Channel.EMAIL,
+            status=NotificationEvent.Status.PENDING,
+            payload_hash=self._key("2А", "Мария Иванова", "mum@mail.ru"),
+        )
+
+        job_run = self._send()
+
+        self.assertEqual(mail.outbox, [])
+        self.assertEqual(job_run.result_json["summary"]["skipped_already_sent"], 1)
+
+    def test_a_sent_letter_leaves_one_sent_event_and_no_claim(self):
+        self._class("2А", 2)
+        self._pdf("2А", "Мария Иванова")
+        self._contact("2А", "Мария Иванова", "mum@mail.ru")
+
+        self._send()
+        self._send()
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(
+            list(self._email_events().values_list("status", flat=True)), [NotificationEvent.Status.SENT]
+        )
+
+    def test_an_smtp_failure_turns_the_claim_into_an_error(self):
+        self._class("2А", 2)
+        self._pdf("2А", "Мария Иванова")
+        self._contact("2А", "Мария Иванова", "mum@mail.ru")
+
+        with patch("pipeline.parent_reports.EmailMessage.send", side_effect=OSError("SMTP down")):
+            self._send()
+
+        event = self._email_events().get()
+        self.assertEqual(event.status, NotificationEvent.Status.ERROR)
+        self.assertIn("SMTP down", event.error_message)
+
+        mail.outbox.clear()
+        self._send()
+        self.assertEqual([m.to[0] for m in mail.outbox], ["mum@mail.ru"])
+
+    def test_a_test_run_releases_the_family_claim(self):
+        self._class("2А", 2)
+        self._pdf("2А", "Мария Иванова")
+        self._contact("2А", "Мария Иванова", "mum@mail.ru")
+
+        self._send(test_address="me@school.ge")
+
+        self.assertEqual(
+            list(self._email_events().values_list("status", flat=True)), [NotificationEvent.Status.SKIPPED]
+        )
+
+    def test_a_redelivered_resend_run_does_not_write_twice(self):
+        """A resend run started again with the same JobRun skips what it already sent."""
+
+        self._class("2А", 2)
+        self._pdf("2А", "Мария Иванова")
+        self._contact("2А", "Мария Иванова", "mum@mail.ru")
+        self._send()
+        mail.outbox.clear()
+        resend_run = JobRun.objects.create(job_type=JOB_TYPE_SEND, status=JobRun.Status.PENDING)
+
+        self._send(resend=True, job_run=resend_run)
+        self._send(resend=True, job_run=resend_run)
+
+        self.assertEqual(len(mail.outbox), 1)
+
+    @override_settings(PARENT_SEND_ACTIVE_TIMEOUT_MINUTES=60)
+    def test_an_abandoned_run_releases_its_claims(self):
+        """The letter it was sending when it died may or may not have gone; it is not blocked forever."""
+
+        self._class("2А", 2)
+        abandoned = JobRun.objects.create(
+            job_type=JOB_TYPE_SEND,
+            status=JobRun.Status.RUNNING,
+            started_at=timezone.now() - timedelta(minutes=61),
+        )
+        claim = NotificationEvent.objects.create(
+            job_run=abandoned,
+            teacher_name="Мария Иванова",
+            channel=NotificationEvent.Channel.EMAIL,
+            status=NotificationEvent.Status.PENDING,
+            payload_hash=self._key("2А", "Мария Иванова", "mum@mail.ru"),
+        )
+
+        with patch("pipeline.parent_reports.threading.Thread"):
+            enqueue(JOB_TYPE_SEND, module=self.module)
+
+        claim.refresh_from_db()
+        self.assertEqual(claim.status, NotificationEvent.Status.ERROR)
 
     def test_one_failed_letter_does_not_stop_the_rest(self):
         self._class("2А", 2)
