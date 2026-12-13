@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import re
 from datetime import timezone as datetime_timezone
 from typing import Any
@@ -8,17 +7,10 @@ from zoneinfo import ZoneInfo
 
 from django.utils import timezone
 
-from admin_panel.google_oauth import (
-    GOOGLE_DRIVE_SCOPE,
-    GOOGLE_SHEETS_SCOPE,
-    get_google_oauth_client_secret_path,
-    get_google_oauth_token_path,
-)
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
 from journal_links.models import DescriptorCriteriaReportTarget
 
-GOOGLE_REPORT_SCOPES = [GOOGLE_DRIVE_SCOPE, GOOGLE_SHEETS_SCOPE]
 _GOOGLE_SHEET_RE = re.compile(r"/spreadsheets/d/([a-zA-Z0-9-_]+)")
 
 SUMMARY_SHEET = "Summary"
@@ -241,51 +233,19 @@ def build_descriptor_criteria_report_payload(
     return payload
 
 
-def _require_env_path(var_name: str):
-    from pathlib import Path
-
-    raw = (os.getenv(var_name) or "").strip()
-    if not raw:
-        raise DescriptorCriteriaReportError(f"{var_name} is required")
-    path = Path(raw)
-    if not path.exists():
-        raise DescriptorCriteriaReportError(f"{var_name} file does not exist: {path}")
-    return path
-
-
 def _build_sheets_service():
-    mode = (os.getenv("GOOGLE_ACCESS_MODE") or "oauth_owner").strip().lower()
-    if mode not in {"oauth_owner", "service_account"}:
-        raise DescriptorCriteriaReportError("Report export supports only GOOGLE_ACCESS_MODE=oauth_owner or service_account")
+    """The sheets API client as the configured account (`google_integration.credentials`)."""
 
     from googleapiclient.discovery import build
 
-    if mode == "oauth_owner":
-        token_path = get_google_oauth_token_path()
-        client_secret_path = get_google_oauth_client_secret_path()
-        if not token_path.exists():
-            raise DescriptorCriteriaReportError(f"GOOGLE_OAUTH_TOKEN_PATH file does not exist: {token_path}")
-        if not client_secret_path.exists():
-            raise DescriptorCriteriaReportError(f"GOOGLE_OAUTH_CLIENT_SECRET_PATH file does not exist: {client_secret_path}")
+    from google_integration import credentials
+    from google_integration.errors import GoogleIntegrationError
 
-        from google.auth.transport.requests import Request
-        from google.oauth2.credentials import Credentials
-
-        creds = Credentials.from_authorized_user_file(str(token_path))
-        if not creds.valid:
-            if creds.expired and creds.refresh_token:
-                creds.refresh(Request())
-                token_path.write_text(creds.to_json(), encoding="utf-8")
-            else:
-                raise DescriptorCriteriaReportError("OAuth token is invalid and cannot be refreshed")
-    else:
-        creds_path = _require_env_path("GOOGLE_SERVICE_ACCOUNT_JSON_PATH")
-        from google.oauth2 import service_account
-
-        creds = service_account.Credentials.from_service_account_file(str(creds_path), scopes=GOOGLE_REPORT_SCOPES)
-
+    try:
+        creds = credentials.build_credentials()
+    except GoogleIntegrationError as exc:
+        raise DescriptorCriteriaReportError(exc.user_message) from exc
     return build("sheets", "v4", credentials=creds, cache_discovery=False)
-
 
 def _quote_sheet_name(title: str) -> str:
     return "'" + title.replace("'", "''") + "'"

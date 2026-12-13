@@ -192,6 +192,17 @@ def build_credentials(scopes: tuple[str, ...] = DEFAULT_SCOPES):
     )
 
 
+def authorized_session(scopes: tuple[str, ...] = DEFAULT_SCOPES):
+    """An HTTP session signed with the configured account, for URLs the API clients do not cover.
+
+    Workbook export (`/export?format=xlsx`) is one: it is a plain download, not an API call.
+    """
+
+    from google.auth.transport.requests import AuthorizedSession
+
+    return AuthorizedSession(build_credentials(scopes))
+
+
 def describe_access() -> dict:
     """Configuration snapshot for the status screen. Never returns secret material."""
 

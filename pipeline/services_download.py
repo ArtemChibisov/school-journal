@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import re
 import socket
 import tempfile
@@ -12,11 +11,6 @@ from urllib.request import urlopen
 
 from django.utils import timezone
 
-from admin_panel.google_oauth import (
-    GOOGLE_OAUTH_DOWNLOAD_SCOPES,
-    get_google_oauth_client_secret_path,
-    get_google_oauth_token_path,
-)
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
 from journal_links.models import ClassSheetLink
@@ -24,7 +18,6 @@ from journal_links.models import ClassSheetLink
 GOOGLE_ACCESS_MODE_PUBLIC = "public_link"
 GOOGLE_ACCESS_MODE_OAUTH_OWNER = "oauth_owner"
 GOOGLE_ACCESS_MODE_SERVICE_ACCOUNT = "service_account"
-GOOGLE_ACCESS_MODE_DEFAULT = GOOGLE_ACCESS_MODE_OAUTH_OWNER
 _GOOGLE_SHEET_RE = re.compile(r"/spreadsheets/d/([a-zA-Z0-9-_]+)")
 
 
@@ -37,17 +30,13 @@ class DescriptorDownloadError(RuntimeError):
 
 
 def get_google_access_mode() -> str:
-    mode = os.getenv("GOOGLE_ACCESS_MODE", GOOGLE_ACCESS_MODE_DEFAULT).strip().lower()
-    if mode not in {
-        GOOGLE_ACCESS_MODE_PUBLIC,
-        GOOGLE_ACCESS_MODE_OAUTH_OWNER,
-        GOOGLE_ACCESS_MODE_SERVICE_ACCOUNT,
-    }:
-        raise DescriptorDownloadError(
-            "invalid_mode",
-            "Invalid GOOGLE_ACCESS_MODE value "
-            f"'{mode}'. Allowed: {GOOGLE_ACCESS_MODE_PUBLIC}|{GOOGLE_ACCESS_MODE_OAUTH_OWNER}|{GOOGLE_ACCESS_MODE_SERVICE_ACCOUNT}.",
-        )
+    from google_integration.credentials import get_access_mode
+    from google_integration.errors import GoogleIntegrationError
+
+    try:
+        mode = get_access_mode()
+    except GoogleIntegrationError as exc:
+        raise DescriptorDownloadError("invalid_mode", exc.technical_message) from exc
     return mode
 
 
@@ -84,18 +73,6 @@ def _build_export_url(url: str) -> str:
     return export_url
 
 
-def _require_env_path(var_name: str) -> Path:
-    raw = (os.getenv(var_name) or "").strip()
-    if not raw:
-        raise DescriptorDownloadError("invalid_config", f"{var_name} is required")
-
-    path = Path(raw)
-    if not path.exists():
-        raise DescriptorDownloadError("invalid_config", f"{var_name} file does not exist: {path}")
-
-    return path
-
-
 def _map_http_error(exc: HTTPError) -> DescriptorDownloadError:
     if exc.code in {401, 403}:
         return DescriptorDownloadError(str(exc.code), f"HTTP {exc.code}: unauthorized access")
@@ -115,66 +92,30 @@ def _download_public_link(url: str) -> bytes:
         raise DescriptorDownloadError("network", f"Public download failed: {exc.reason}") from exc
 
 
-def _download_oauth_owner(url: str) -> bytes:
-    token_path = get_google_oauth_token_path()
-    client_secret_path = get_google_oauth_client_secret_path()
-    if not token_path.exists():
-        raise DescriptorDownloadError("invalid_config", f"GOOGLE_OAUTH_TOKEN_PATH file does not exist: {token_path}")
-    if not client_secret_path.exists():
-        raise DescriptorDownloadError(
-            "invalid_config",
-            f"GOOGLE_OAUTH_CLIENT_SECRET_PATH file does not exist: {client_secret_path}",
-        )
+def _download_authorized(url: str) -> bytes:
+    """Export as the configured account; credentials come from `google_integration.credentials`."""
 
-    from google.auth.transport.requests import Request
-    from google.auth.transport.requests import AuthorizedSession
-    from google.oauth2.credentials import Credentials
-
-    creds = Credentials.from_authorized_user_file(str(token_path))
-    if not creds.valid:
-        if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            token_path.write_text(creds.to_json(), encoding="utf-8")
-        else:
-            raise DescriptorDownloadError("invalid_config", "OAuth token is invalid and cannot be refreshed")
+    from google_integration import credentials
+    from google_integration.errors import GoogleIntegrationError
 
     export_url = _build_export_url(url)
-    session = AuthorizedSession(creds)
+    try:
+        session = credentials.authorized_session()
+    except GoogleIntegrationError as exc:
+        raise DescriptorDownloadError("invalid_config", exc.user_message) from exc
     response = session.get(export_url, timeout=30)
     if response.status_code >= 400:
         if response.status_code in {401, 403}:
             raise DescriptorDownloadError(str(response.status_code), f"HTTP {response.status_code}: unauthorized access")
-        raise DescriptorDownloadError("http_error", f"OAuth download failed HTTP {response.status_code}")
-
-    return response.content
-
-
-def _download_service_account(url: str) -> bytes:
-    creds_path = _require_env_path("GOOGLE_SERVICE_ACCOUNT_JSON_PATH")
-
-    from google.auth.transport.requests import AuthorizedSession
-    from google.oauth2 import service_account
-
-    creds = service_account.Credentials.from_service_account_file(str(creds_path), scopes=GOOGLE_OAUTH_DOWNLOAD_SCOPES)
-
-    export_url = _build_export_url(url)
-    session = AuthorizedSession(creds)
-    response = session.get(export_url, timeout=30)
-    if response.status_code >= 400:
-        if response.status_code in {401, 403}:
-            raise DescriptorDownloadError(str(response.status_code), f"HTTP {response.status_code}: unauthorized access")
-        raise DescriptorDownloadError("http_error", f"Service-account download failed HTTP {response.status_code}")
-
+        raise DescriptorDownloadError("http_error", f"Authorized download failed HTTP {response.status_code}")
     return response.content
 
 
 def _download_bytes(url: str, mode: str) -> bytes:
     if mode == GOOGLE_ACCESS_MODE_PUBLIC:
         return _download_public_link(url)
-    if mode == GOOGLE_ACCESS_MODE_OAUTH_OWNER:
-        return _download_oauth_owner(url)
-    if mode == GOOGLE_ACCESS_MODE_SERVICE_ACCOUNT:
-        return _download_service_account(url)
+    if mode in {GOOGLE_ACCESS_MODE_OAUTH_OWNER, GOOGLE_ACCESS_MODE_SERVICE_ACCOUNT}:
+        return _download_authorized(url)
     raise DescriptorDownloadError("invalid_mode", f"Unsupported mode: {mode}")
 
 

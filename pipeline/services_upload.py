@@ -6,15 +6,9 @@ from pathlib import Path
 from typing import Iterable
 from urllib.parse import parse_qs, urlparse
 
-from admin_panel.google_oauth import (
-    GOOGLE_OAUTH_UPLOAD_SCOPES,
-    get_google_oauth_client_secret_path,
-    get_google_oauth_token_path,
-)
 from jobs.models import JobLog, JobRun
 from jobs.services import log_step
 
-GOOGLE_UPLOAD_SCOPES = GOOGLE_OAUTH_UPLOAD_SCOPES
 
 
 class ReviewUploadError(RuntimeError):
@@ -26,17 +20,6 @@ class ReviewUploadError(RuntimeError):
 
 
 _DRIVE_FOLDER_RE = re.compile(r"/folders/([a-zA-Z0-9_-]+)")
-
-
-def _require_env_path(var_name: str) -> Path:
-    raw = (os.getenv(var_name) or "").strip()
-    if not raw:
-        raise ReviewUploadError("invalid_config", f"{var_name} is required")
-
-    path = Path(raw)
-    if not path.exists():
-        raise ReviewUploadError("invalid_config", f"{var_name} file does not exist: {path}")
-    return path
 
 
 def _parse_folder_mapping(raw_mapping: str | None) -> dict[str, str]:
@@ -101,44 +84,18 @@ def extract_drive_folder_id(value: str) -> str:
 
 
 def _build_drive_service():
-    mode = (os.getenv("GOOGLE_ACCESS_MODE") or "oauth_owner").strip().lower()
-    if mode not in {"oauth_owner", "service_account"}:
-        raise ReviewUploadError(
-            "invalid_mode",
-            "DOCX upload supports only GOOGLE_ACCESS_MODE=oauth_owner or service_account",
-        )
+    """The drive API client as the configured account (`google_integration.credentials`)."""
 
     from googleapiclient.discovery import build
 
-    if mode == "oauth_owner":
-        token_path = get_google_oauth_token_path()
-        client_secret_path = get_google_oauth_client_secret_path()
-        if not token_path.exists():
-            raise ReviewUploadError("invalid_config", f"GOOGLE_OAUTH_TOKEN_PATH file does not exist: {token_path}")
-        if not client_secret_path.exists():
-            raise ReviewUploadError(
-                "invalid_config",
-                f"GOOGLE_OAUTH_CLIENT_SECRET_PATH file does not exist: {client_secret_path}",
-            )
+    from google_integration import credentials
+    from google_integration.errors import GoogleIntegrationError
 
-        from google.auth.transport.requests import Request
-        from google.oauth2.credentials import Credentials
-
-        creds = Credentials.from_authorized_user_file(str(token_path))
-        if not creds.valid:
-            if creds.expired and creds.refresh_token:
-                creds.refresh(Request())
-                token_path.write_text(creds.to_json(), encoding="utf-8")
-            else:
-                raise ReviewUploadError("invalid_config", "OAuth token is invalid and cannot be refreshed")
-    else:
-        creds_path = _require_env_path("GOOGLE_SERVICE_ACCOUNT_JSON_PATH")
-        from google.oauth2 import service_account
-
-        creds = service_account.Credentials.from_service_account_file(str(creds_path), scopes=GOOGLE_UPLOAD_SCOPES)
-
+    try:
+        creds = credentials.build_credentials()
+    except GoogleIntegrationError as exc:
+        raise ReviewUploadError("invalid_config", exc.user_message) from exc
     return build("drive", "v3", credentials=creds, cache_discovery=False)
-
 
 def _find_existing_file(service, *, name: str, parent_id: str) -> dict | None:
     safe_name = name.replace("'", "\\'")

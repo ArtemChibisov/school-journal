@@ -58,7 +58,7 @@ class FetchWorkbookAccessModeTests(TestCase):
             },
             clear=False,
         ):
-            with patch("validation.job_runner._download_workbook_oauth_owner") as oauth_mock:
+            with patch("validation.job_runner._download_workbook_authorized") as oauth_mock:
                 oauth_mock.return_value = Path("/tmp/test.xlsx")
                 path = fetch_workbook_for_link(self.link)
 

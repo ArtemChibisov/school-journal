@@ -1,15 +1,13 @@
 from __future__ import annotations
-import os
 import re
 import tempfile
-from io import BytesIO
 from pathlib import Path
-from urllib.parse import urlparse
 from urllib.request import urlopen
 
 from django.utils import timezone
 
 from jobs.models import JobLog, JobRun
+from pipeline.job_runner import _collect_links
 from jobs.services import create_pending, log_step, start_run
 from jobs.tasks import queue_job
 from journal_links.models import ClassSheetLink
@@ -24,27 +22,11 @@ import json
 _GOOGLE_SHEET_RE = re.compile(r"/spreadsheets/d/([a-zA-Z0-9-_]+)")
 VALIDATION_JOB_TYPE = "validation"
 MISSING_DATA_JOB_TYPE = "check_missing_data"
-GOOGLE_ACCESS_MODE_PUBLIC = "public_link"
-GOOGLE_ACCESS_MODE_OAUTH_OWNER = "oauth_owner"
-GOOGLE_ACCESS_MODE_DEFAULT = GOOGLE_ACCESS_MODE_PUBLIC
-GOOGLE_OAUTH_SCOPES = [
-    "https://www.googleapis.com/auth/drive.readonly",
-    "https://www.googleapis.com/auth/spreadsheets.readonly",
-]
 
 
 class GoogleWorkbookAccessError(RuntimeError):
     """Raised when workbook download from Google Drive/Sheets fails."""
 
-
-def get_google_access_mode() -> str:
-    mode = os.getenv("GOOGLE_ACCESS_MODE", GOOGLE_ACCESS_MODE_DEFAULT).strip().lower()
-    if mode not in {GOOGLE_ACCESS_MODE_PUBLIC, GOOGLE_ACCESS_MODE_OAUTH_OWNER}:
-        raise GoogleWorkbookAccessError(
-            "Invalid GOOGLE_ACCESS_MODE value "
-            f"'{mode}'. Allowed: {GOOGLE_ACCESS_MODE_PUBLIC}|{GOOGLE_ACCESS_MODE_OAUTH_OWNER}."
-        )
-    return mode
 
 def _extract_google_sheet_file_id(url: str) -> str | None:
     match = _GOOGLE_SHEET_RE.search(url or "")
@@ -64,17 +46,6 @@ def _build_export_url(url: str) -> str:
     return f"https://docs.google.com/spreadsheets/d/{file_id}/export?format=xlsx"
 
 
-def _require_env_path(var_name: str) -> Path:
-    raw = (os.getenv(var_name) or "").strip()
-    if not raw:
-        raise GoogleWorkbookAccessError(f"{var_name} is required when GOOGLE_ACCESS_MODE=oauth_owner")
-
-    path = Path(raw)
-    if not path.exists():
-        raise GoogleWorkbookAccessError(f"{var_name} file does not exist: {path}")
-
-    return path
-
 def _download_workbook_public_link(link: ClassSheetLink) -> Path:
     export_url = _build_export_url(link.google_sheet_url)
     with urlopen(export_url, timeout=30) as response:
@@ -84,37 +55,21 @@ def _download_workbook_public_link(link: ClassSheetLink) -> Path:
         tmp_file.write(data)
         return Path(tmp_file.name)
 
-def _download_workbook_oauth_owner(link: ClassSheetLink) -> Path:
-    _ = _require_env_path("GOOGLE_OAUTH_CLIENT_SECRET_PATH")
-    token_path = _require_env_path("GOOGLE_OAUTH_TOKEN_PATH")
+def _download_workbook_authorized(link: ClassSheetLink) -> Path:
+    """Export the workbook as the configured account (OAuth owner or service account)."""
+
+    from google_integration import credentials
+
     file_id = _extract_google_sheet_file_id(link.google_sheet_url)
     if not file_id:
         raise GoogleWorkbookAccessError(f"Could not extract Google Sheet file id from URL: {link.google_sheet_url}")
 
-    # Imports are local to avoid hard dependency during startup in environments
-    # where Google packages may be absent until this mode is used.
-    from google.auth.transport.requests import Request
-    from google.auth.transport.requests import AuthorizedSession
-    from google.oauth2.credentials import Credentials
-
-    creds = Credentials.from_authorized_user_file(str(token_path))
-    if not creds.valid:
-        if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            token_path.write_text(creds.to_json(), encoding="utf-8")
-        else:
-            raise GoogleWorkbookAccessError(
-                "OAuth token is invalid and cannot be refreshed. Re-authorize and recreate GOOGLE_OAUTH_TOKEN_PATH."
-            )
-
     export_url = _build_export_url(link.google_sheet_url)
-    session = AuthorizedSession(creds)
-    response = session.get(export_url, timeout=30)
+    response = credentials.authorized_session().get(export_url, timeout=30)
     if response.status_code >= 400:
         body_preview = (response.text or "").strip().replace("\n", " ")[:240]
         raise GoogleWorkbookAccessError(
-            f"OAuth download failed: HTTP {response.status_code}. "
-            f"URL={export_url}. Response={body_preview}"
+            f"Download failed: HTTP {response.status_code}. URL={export_url}. Response={body_preview}"
         )
 
     with tempfile.NamedTemporaryFile(prefix="validation_", suffix=".xlsx", delete=False) as tmp_file:
@@ -123,33 +78,17 @@ def _download_workbook_oauth_owner(link: ClassSheetLink) -> Path:
 
 
 def fetch_workbook_for_link(link: ClassSheetLink) -> Path:
-    mode = get_google_access_mode()
-    if mode == GOOGLE_ACCESS_MODE_OAUTH_OWNER:
-        return _download_workbook_oauth_owner(link)
-    return _download_workbook_public_link(link)
+    """The journal as an xlsx file, read with the access mode the whole app uses.
 
+    Credentials, the token path and "reconnect Google" come from
+    `google_integration.credentials`; this module no longer reads them itself.
+    """
 
+    from google_integration import credentials
 
-
-def _collect_links(link_id: int | None, class_code: str | None, all_active: bool) -> list[ClassSheetLink]:
-    queryset = ClassSheetLink.objects.filter(is_active=True)
-
-    if link_id is not None:
-        queryset = queryset.filter(id=link_id)
-    elif class_code:
-        queryset = queryset.filter(class_code=class_code)
-    elif all_active:
-        queryset = queryset
-    else:
-        queryset = ClassSheetLink.objects.none()
-
-    return list(queryset.order_by("id"))
-
-def fetch_workbook_for_link(link: ClassSheetLink) -> Path:
-    mode = get_google_access_mode()
-    if mode == GOOGLE_ACCESS_MODE_OAUTH_OWNER:
-        return _download_workbook_oauth_owner(link)
-    return _download_workbook_public_link(link)
+    if credentials.get_access_mode() == credentials.ACCESS_MODE_PUBLIC:
+        return _download_workbook_public_link(link)
+    return _download_workbook_authorized(link)
 
 def run_validation_job(
     *,
