@@ -306,6 +306,9 @@ def run_check_missing_data_job(
     params = {"link_id": link_id, "class_code": class_code, "all_active": all_active}
     job_run = start_run(job_run, job_type=MISSING_DATA_JOB_TYPE, params=params, initiated_by=initiated_by)
     aggregated_issues: list[dict] = []
+    # Journals that could not be read. They are reported, never counted as filled: a revoked
+    # token fails every download, and an all-clear then would be a lie.
+    unchecked: list[dict] = []
     telegram_status = "not_configured"
     telegram_reason = ""
     try:
@@ -318,6 +321,9 @@ def run_check_missing_data_job(
                     if issue.get("code") in {"DESCRIPTOR_EMPTY", "CRITERIA_HEADERS_EMPTY", "GRADE_EMPTY"}:
                         aggregated_issues.append(_normalize_issue_context(issue, link))
             except Exception as exc:
+                unchecked.append(
+                    {"link_id": link.id, "class_code": link.class_code, "subject_name": link.subject_name, "reason": str(exc)[:300]}
+                )
                 log_step(job_run=job_run, level=JobLog.Level.ERROR, message="Missing data check failed for table", context={"link_id": link.id, "reason": str(exc)})
             finally:
                 if temp_file and temp_file.exists():
@@ -331,9 +337,9 @@ def run_check_missing_data_job(
                             context={"path": str(temp_file), "reason": str(exc)},
                         )
 
-        job_run.result_json = {"issues": aggregated_issues}
+        job_run.result_json = {"issues": aggregated_issues, "unchecked": unchecked}
         summary_payload = build_missing_data_summary(job_run)
-        payload_hash = _payload_hash({"issues": sorted(aggregated_issues, key=lambda i: (i.get("teacher_name", ""), i.get("class_code", ""), i.get("subject_name", ""), i.get("code", ""), i.get("row") or 0, i.get("field") or ""))})
+        payload_hash = _payload_hash({"unchecked": sorted(item["link_id"] for item in unchecked), "issues": sorted(aggregated_issues, key=lambda i: (i.get("teacher_name", ""), i.get("class_code", ""), i.get("subject_name", ""), i.get("code", ""), i.get("row") or 0, i.get("field") or ""))})
         admin_chat_id = (getattr(settings, "ADMIN_LOG_CHAT_ID", "") or "").strip()
         if not admin_chat_id:
             telegram_status = "failed"
@@ -366,10 +372,15 @@ def run_check_missing_data_job(
         job_run.result_json = {
             "summary": summary_payload,
             "issues": aggregated_issues,
+            "unchecked": unchecked,
             "telegram": {"status": telegram_status, "reason": telegram_reason},
         }
-        if telegram_status == "failed":
+        if links and len(unchecked) == len(links):
+            final_status = JobRun.Status.FAILED
+        elif telegram_status == "failed":
             final_status = JobRun.Status.PARTIAL if aggregated_issues else JobRun.Status.FAILED
+        elif unchecked:
+            final_status = JobRun.Status.PARTIAL
         else:
             final_status = JobRun.Status.SUCCESS
         job_run.status = final_status

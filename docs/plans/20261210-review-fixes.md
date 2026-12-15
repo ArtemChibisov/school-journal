@@ -541,7 +541,11 @@
       Added `DJANGO_SECURE_HSTS_SECONDS` (default 0). Left as warnings on purpose: W008 (Caddy redirects to
       HTTPS; a Django redirect behind it would loop), W005/W021 (HSTS for subdomains and preload are hard
       to undo and the school's subdomains are unknown)
-- [ ] re-run revmux on the changed code (`git diff 936d5d7...HEAD`, profile `final`) and fix what it finds
+- [x] re-run revmux on the changed code (`git diff 936d5d7...HEAD`, profile `final`) and fix what it finds
+      `review-fixes-final/01-final`: no findings in the plan's changes. One pre-existing major fixed here:
+      the missing-data check said "everything filled" and SUCCESS when no journal could be read; it now lists
+      unread journals, never sends the all-clear while one is unread, and ends FAILED/PARTIAL. The grade
+      page no longer says "all grades readable" when some classes could not be checked
 
 ### Task 19: [Final] Update documentation
 - [ ] update README.md: Redis/worker services, new env variables, webhook registration command, eager
