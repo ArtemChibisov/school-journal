@@ -98,12 +98,26 @@ def build_missing_data_summary(job_run: JobRun) -> dict:
     return summary
 
 
+def _unchecked_lines(job_run: JobRun) -> list[str]:
+    result = job_run.result_json if isinstance(job_run.result_json, dict) else {}
+    unchecked = result.get("unchecked") or []
+    if not unchecked:
+        return []
+    names = sorted({f"{item.get('class_code') or '?'} {item.get('subject_name') or ''}".strip() for item in unchecked})
+    return [f"⚠️ не удалось проверить журналов: {len(unchecked)} — " + ", ".join(names)]
+
+
 def _build_summary_text(job_run: JobRun, summary: dict) -> str:
+    unchecked = _unchecked_lines(job_run)
     if summary["teachers_total"] == 0:
+        if unchecked:
+            # Never an all-clear while a journal went unread.
+            return "\n".join([f"Проверка незаполненности (job={job_run.id})", *unchecked])
         return f"Проверка незаполненности (job={job_run.id})\nВсё заполнено ✅"
 
     lines = [
         f"Проверка незаполненности (job={job_run.id})",
+        *unchecked,
         (
             "Итого: учителей с проблемами — "
             f"{summary['teachers_total']}, предметов — {summary['subjects_total']}"

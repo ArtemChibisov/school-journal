@@ -152,6 +152,46 @@ class RunValidationJobTests(TestCase):
         self.assertEqual(job_run.result_json["summary"]["tables_success"], 1)
         self.assertTrue(job_run.logs.filter(message="Could not remove temporary workbook file").exists())
     @patch("validation.job_runner.send_telegram")
+    def test_a_check_that_read_no_journal_never_says_everything_is_filled(self, send_telegram_mock):
+        """A revoked Google token fails every download; that is not an all-clear."""
+
+        with self.settings(ADMIN_LOG_CHAT_ID="999"):
+            with patch("validation.job_runner.fetch_workbook_for_link", side_effect=RuntimeError("token revoked")):
+                job_run = run_check_missing_data_job(all_active=True)
+
+        sent = " ".join(call.args[1] for call in send_telegram_mock.call_args_list)
+        self.assertEqual(job_run.status, JobRun.Status.FAILED)
+        self.assertNotIn("Всё заполнено", sent)
+        self.assertIn("не удалось проверить", sent)
+        self.assertEqual(len(job_run.result_json["unchecked"]), 1)
+
+    @patch("validation.job_runner.send_telegram")
+    def test_a_check_that_read_some_journals_names_the_others(self, send_telegram_mock):
+        ClassSheetLink.objects.create(
+            class_code="7B", subject_name="Bio", teacher_name="T",
+            google_sheet_url="https://docs.google.com/spreadsheets/d/zzz999/edit", is_active=True,
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workbook_path = Path(tmpdir) / "valid.xlsx"
+            _build_valid_workbook(workbook_path)
+
+            def fetch(link):
+                if link.class_code == "7B":
+                    raise RuntimeError("HTTP 403")
+                copy = Path(tmpdir) / f"{link.id}.xlsx"
+                copy.write_bytes(workbook_path.read_bytes())
+                return copy
+
+            with self.settings(ADMIN_LOG_CHAT_ID="999"):
+                with patch("validation.job_runner.fetch_workbook_for_link", side_effect=fetch):
+                    job_run = run_check_missing_data_job(all_active=True)
+
+        sent = " ".join(call.args[1] for call in send_telegram_mock.call_args_list)
+        self.assertEqual(job_run.status, JobRun.Status.PARTIAL)
+        self.assertNotIn("Всё заполнено", sent)
+        self.assertIn("7B", sent)
+
+    @patch("validation.job_runner.send_telegram")
     def test_check_missing_data_job_is_idempotent_by_payload_hash(self, send_telegram_mock):
         with tempfile.TemporaryDirectory() as tmpdir:
             source_path = Path(tmpdir) / "problem_source.xlsx"

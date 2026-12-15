@@ -99,3 +99,15 @@ class RequestJobTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "причина в технических логах")
+
+    def test_a_partly_failed_check_does_not_say_every_grade_is_readable(self):
+        JobRun.objects.create(
+            job_type="grade_value_check",
+            status=JobRun.Status.PARTIAL,
+            result_json={"classes_checked": 2, "classes_failed": 1, "problems": [], "problems_total": 0},
+        )
+
+        response = self.client.get(reverse("journal_links:grade_value_report"))
+
+        self.assertNotContains(response, "Все оценки читаются")
+        self.assertContains(response, "проверить не удалось")

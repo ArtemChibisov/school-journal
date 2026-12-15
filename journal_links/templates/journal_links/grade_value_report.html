@@ -144,9 +144,16 @@
     {% else %}
       <section class="card">
         <div class="card-body">
-          <p class="mb-0 text-secondary">
-            Все оценки читаются — отчёт поймёт каждое значение.
-          </p>
+          {% if result.classes_failed %}
+            <p class="mb-0 text-warning">
+              В проверенных классах все оценки читаются, но {{ result.classes_failed }} класс(ов) проверить не удалось —
+              причина в технических логах. Запустите проверку ещё раз.
+            </p>
+          {% else %}
+            <p class="mb-0 text-secondary">
+              Все оценки читаются — отчёт поймёт каждое значение.
+            </p>
+          {% endif %}
         </div>
       </section>
     {% endif %}
