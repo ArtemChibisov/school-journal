@@ -401,9 +401,10 @@ Moodle, Nextcloud и другие сервисы школы — порты 80 и
 
 **Старый полный прогон выключен.** Он собирал отчёты из файлов на диске — без модуля, дат,
 года и завуча — и рассылал их родителям. Пока почта не была настроена, он упирался в SMTP;
-после настройки он разослал бы всем семьям отчёты с пустой шапкой. Код ещё лежит:
-`full_pipeline_runner`, `docx_job_runner`, `services_pdf`, `parent_reports_job_runner`,
-`services_parent_reports` — кнопок на них нет, маршруты отказывают.
+после настройки он разослал бы всем семьям отчёты с пустой шапкой. Its code
+(`full_pipeline_runner`, `parent_reports_job_runner`, `services_parent_reports` and the
+`send_parent_reports` command) was removed; the route answers with a warning. `docx_job_runner`
+and `services_pdf` remain behind the `generate_docx_reports` and `convert_docx_to_pdf` commands.
 
 **Критерии не помечаются как неприменимые.** Там, где критериальное оценивание не проводится,
 отчёт показывает проблему. Обходится выключением напоминаний на модуль.

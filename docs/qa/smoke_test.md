@@ -130,46 +130,13 @@ python manage.py send_validation_reminders --job-id <RUN_VALIDATION_JOB_ID>
 
 ---
 
-### Шаг 5. Запуск полного pipeline
-Вариант A (UI):
-1. Перейти в список запусков (`jobrun_list`).
-2. Нажать `Run full pipeline`.
+### Steps 5-6. Reports and the parent mailing
 
-Вариант B (через shell/вызов функции):
-```bash
-python manage.py shell -c "from pipeline.full_pipeline_runner import run_full_pipeline; j=run_full_pipeline(); print(j.id, j.status)"
-```
-
-**Ожидаемый результат**
-- Создан `JobRun` с `job_type=run_full_pipeline`.
-- В `result_json.pipeline_steps` зафиксированы шаги TASK-021..TASK-025.
-- По каждому шагу есть статус + summary + лог `step_started/step_success/step_failed`.
-
-**Проверяемый артефакт**
-- Раздел `Pipeline steps` в UI с деталями статусов.
-- Разделы `Artifacts` и `Errors` в деталях запуска.
-
----
-
-### Шаг 6. Отправка PDF отчётов родителям
-> Обычно это шаг TASK-025 в полном pipeline. Дополнительно можно прогнать отдельной командой `send_parent_reports`.
-
-1. Проверить, что PDFs созданы на шаге TASK-024 (в `PDF_OUTPUT_ROOT`/`output/pdf`).
-2. Убедиться, что на шаге TASK-025 есть контакты родителей.
-3. При необходимости повторить отдельно:
-```bash
-python manage.py send_parent_reports --contacts-json <path/to/contacts.json> --pdf-root <path/to/pdf_root>
-```
-
-**Ожидаемый результат**
-- Для валидных пар `ученик -> email` статус отправки успешный.
-- В `result_json` job-а: `sent_success > 0`, контролируемые значения `sent_failed`, `skipped_no_contact`, `skipped_no_pdf`.
-- На диске присутствуют PDF-файлы отчётов.
-
-**Проверяемый артефакт**
-- `JobRun` (тип `send_parent_reports` или TASK-025 внутри full pipeline) с итоговой статистикой.
-- Физические PDF-файлы в output-папке.
-- Почтовый артефакт (входящее письмо в тестовом ящике родителя).
+The full pipeline runner and the `send_parent_reports` command were removed: they built reports from
+files on disk and mailed families past the one-send-at-a-time lock and the letter claims. Check the
+same path through the screens instead, each with its own check before it runs:
+`Отчеты на проверку` -> `Сохранение в PDF` -> `Рассылка родителям` (run the check, then a send to a
+test address, then the real send).
 
 ---
 
