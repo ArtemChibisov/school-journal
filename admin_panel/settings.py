@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from django.core.exceptions import ImproperlyConfigured
 
-from admin_panel.env_checks import telegram_webhook_config_problem, parse_env_flag
+from admin_panel.env_checks import DEV_SECRET_KEY, parse_env_flag, secret_key_problem, telegram_webhook_config_problem
 
 
 def load_dotenv(path: Path) -> None:
@@ -28,8 +28,12 @@ def load_dotenv(path: Path) -> None:
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
-SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "dev-insecure-key-change-me")
-DEBUG = os.getenv("DJANGO_DEBUG", "True").lower() in {"1", "true", "yes", "on"}
+# Off unless asked for: a server that forgot DJANGO_DEBUG must not show tracebacks and settings.
+DEBUG = parse_env_flag(os.getenv("DJANGO_DEBUG"), default=False)
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "") or (DEV_SECRET_KEY if DEBUG else "")
+_secret_key_problem = secret_key_problem(debug=DEBUG, secret_key=SECRET_KEY)
+if _secret_key_problem:
+    raise ImproperlyConfigured(_secret_key_problem)
 ALLOWED_HOSTS = [h.strip() for h in os.getenv("DJANGO_ALLOWED_HOSTS", "").split(",") if h.strip()]
 
 INSTALLED_APPS = [

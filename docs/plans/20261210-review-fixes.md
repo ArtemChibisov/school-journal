@@ -496,16 +496,20 @@
 - Modify: `.env.example`, `.env.production.example`, `README.md`
 - Modify: settings tests (create if absent)
 
-- [ ] write failing test: with `DEBUG` off and no `DJANGO_SECRET_KEY`, settings load with the public dev key
-- [ ] default `DEBUG` to False when `DJANGO_DEBUG` is missing (`settings.py:28`) and raise
+- [x] write failing test: with `DEBUG` off and no `DJANGO_SECRET_KEY`, settings load with the public dev key
+- [x] default `DEBUG` to False when `DJANGO_DEBUG` is missing (`settings.py:28`) and raise
       `ImproperlyConfigured` when `DEBUG` is off and the key is unset or the dev default
-- [ ] give the prod Caddyfile the real site address and publish 443, or drop `docker-compose.prod.yml`
+- [x] give the prod Caddyfile the real site address and publish 443, or drop `docker-compose.prod.yml`
       if `docker-compose.server.yml` is the only deploy path (decide and record here)
-- [ ] set `PDF_CONVERT_MODE=local` in both templates; document SMTP (`SMTP_HOST`, `SMTP_PORT`,
+      Decision: removed `docker-compose.prod.yml` and `deploy/Caddyfile`; `docker-compose.server.yml` (host
+      Caddy) is the only deploy path, and the deployment guide says so
+- [x] set `PDF_CONVERT_MODE=local` in both templates; document SMTP (`SMTP_HOST`, `SMTP_PORT`,
       `SMTP_TIMEOUT`, `SMTP_SEND_PAUSE`) as the parent-report mail settings, not legacy
-- [ ] document `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_WEBHOOK_URL`, `CELERY_BROKER_URL`,
+- [x] document `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_WEBHOOK_URL`, `CELERY_BROKER_URL`,
       `PARENT_SEND_ACTIVE_TIMEOUT_MINUTES`; set `DJANGO_DEBUG=True` explicitly in `.env.example`
-- [ ] run tests - must pass before next task
+      The placeholder `change-me` counts as unset; `.env.example` leaves the key empty, DEBUG runs on the
+      dev key. `JOB_STALE_AFTER_MINUTES` documented too
+- [x] run tests - must pass before next task
 
 ### Task 17: Remove dead and bypassing code
 

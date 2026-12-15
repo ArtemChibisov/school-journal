@@ -64,25 +64,18 @@ AI criteria review can also rewrite a separate Google Spreadsheet after each AI 
 Run Docker Compose with the explicit env file:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
-```
-
-If the server already has another reverse proxy bound to port `80`, use a server-local override file instead of editing the committed production compose file:
-
-```bash
-cp docker-compose.prod.yml docker-compose.server.yml
-sed -i 's/"80:80"/"8082:80"/' docker-compose.server.yml
 docker compose --env-file .env.production -f docker-compose.server.yml up -d --build
 ```
 
-In that case, expose or forward the external HTTP port to the chosen server port and run smoke checks against that external port.
+`docker-compose.server.yml` is the only deploy compose file. It has no reverse proxy of its own: the host's Caddy terminates TLS and forwards to `127.0.0.1:8090` (the block is in the file's header). The former `docker-compose.server.yml` with a bundled Caddy on port 80 only was removed: it had no TLS and no site address.
 
 The stack starts:
 
 - `db`: PostgreSQL with persistent `postgres_data`
 - `web`: Django app behind Gunicorn
-- `scheduler`: descriptor, criteria, and grades check worker
-- `proxy`: Caddy HTTP reverse proxy on port `80`
+- `redis`: the Celery broker, not published outside the compose network
+- `worker`: runs every background job (`celery -A admin_panel worker`); its fixed hostname lets it fail the runs it had taken when it restarts
+- `scheduler`: queues the scheduled descriptor, criteria and grades check and fails queued runs nothing will finish
 
 The `web` service waits for a healthy PostgreSQL service before starting.
 The `scheduler` service uses the same image and credentials volume as `web`, but runs only `python manage.py run_descriptor_criteria_scheduler`. Startup migrations and static collection run in `web`; `scheduler` waits for healthy `web` and has `DJANGO_RUN_STARTUP_TASKS=0` to avoid concurrent migration attempts during deploy.
@@ -90,19 +83,19 @@ The `scheduler` service uses the same image and credentials volume as `web`, but
 ## Check Containers And Logs
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml ps
-docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail=100 db
-docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail=100 web
-docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail=100 scheduler
-docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail=100 proxy
+docker compose --env-file .env.production -f docker-compose.server.yml ps
+docker compose --env-file .env.production -f docker-compose.server.yml logs --tail=100 db
+docker compose --env-file .env.production -f docker-compose.server.yml logs --tail=100 web
+docker compose --env-file .env.production -f docker-compose.server.yml logs --tail=100 scheduler
+docker compose --env-file .env.production -f docker-compose.server.yml logs --tail=100 worker
 ```
 
 Expected state:
 
 - `db` is healthy.
 - `web` is healthy.
-- `scheduler` is running.
-- `proxy` is running.
+- `redis` is healthy.
+- `worker` and `scheduler` are running.
 - No migration, static collection, or startup errors appear in `web` logs.
 
 If `web` fails with `exec: "/app/docker-entrypoint.sh": permission denied`, make sure `docker-entrypoint.sh` is executable in the git checkout, then rebuild the image.
@@ -130,8 +123,8 @@ Expected results:
 ## Stop Or Restart
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml restart web scheduler proxy
-docker compose --env-file .env.production -f docker-compose.prod.yml down
+docker compose --env-file .env.production -f docker-compose.server.yml restart web worker scheduler
+docker compose --env-file .env.production -f docker-compose.server.yml down
 ```
 
 Do not remove Docker volumes during a normal restart. Removing `postgres_data` deletes the production database.
@@ -178,11 +171,10 @@ This workflow does not generate PDF files, does not run AI, does not send Telegr
 Check the worker on the server with:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml ps scheduler
-docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail=100 scheduler
+docker compose --env-file .env.production -f docker-compose.server.yml ps scheduler
+docker compose --env-file .env.production -f docker-compose.server.yml logs --tail=100 scheduler
 ```
 
-If the server uses a local `docker-compose.server.yml`, copy the committed `scheduler` service into that file before relying on automatic checks.
 
 ## AI Criteria Review Report
 
@@ -220,7 +212,7 @@ Configure these GitHub repository variables:
 | `DEPLOY_COMPOSE_FILE` | `docker-compose.server.yml` |
 | `DEPLOY_HEALTH_URL` | `http://195.54.178.243:16472/healthz` |
 
-The server currently uses a local `docker-compose.server.yml` with `8082:80` because another reverse proxy already owns port `80`. The external forwarded URL is `http://195.54.178.243:16472/`. During CD, this server compose file is regenerated from `docker-compose.prod.yml`, the port mapping is changed to `8082:80`, and the workflow fails if the `scheduler` service is missing.
+The `Deploy` workflow is disabled on GitHub while the project has no server (it is a portfolio project); `gh workflow enable Deploy` turns it back on once the secrets and variables above exist. It deploys the committed `docker-compose.server.yml` as is.
 
 The deploy SSH user must be able to run `docker compose` on the server without an interactive password prompt. On Ubuntu this usually means adding the deploy user to the `docker` group and starting a new login session before running the workflow.
 
@@ -232,8 +224,6 @@ During deploy, the workflow runs these server-side commands inside `DEPLOY_PATH`
 git fetch --all --prune
 git checkout main
 git pull --ff-only origin main
-cp docker-compose.prod.yml "$DEPLOY_COMPOSE_FILE"
-sed -i 's/"80:80"/"8082:80"/' "$DEPLOY_COMPOSE_FILE"
 docker compose -f "$DEPLOY_COMPOSE_FILE" config --services
 docker compose -f "$DEPLOY_COMPOSE_FILE" pull || true
 docker compose -f "$DEPLOY_COMPOSE_FILE" up -d --build

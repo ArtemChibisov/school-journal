@@ -1,6 +1,6 @@
 # Compose file for the Projector School server (169.58.83.125).
 #
-# Unlike docker-compose.prod.yml this file has no reverse proxy of its own: the host already
+# The only deploy compose file. It has no reverse proxy of its own: the host already
 # runs Caddy on ports 80 and 443 for every other service. The web container is published on
 # 127.0.0.1:8090 only, so it is reachable from Caddy but never directly from the internet.
 #

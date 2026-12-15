@@ -42,3 +42,22 @@ def parse_env_flag(value: str | None, *, default: bool) -> bool:
     if value is None or not value.strip():
         return default
     return value.strip().strip('"').strip("'").lower() in {"1", "true", "yes", "on"}
+
+
+DEV_SECRET_KEY = "dev-insecure-key-change-me"
+# Placeholders that ship in the repository: a server using one signs sessions and CSRF tokens
+# with a key anybody can read.
+_PLACEHOLDER_SECRET_KEYS = {DEV_SECRET_KEY, "change-me"}
+
+
+def secret_key_problem(*, debug: bool, secret_key: str) -> str | None:
+    """What is wrong with DJANGO_SECRET_KEY, or None. Only DEBUG may run on the dev key."""
+
+    if debug:
+        return None
+    if not secret_key.strip() or secret_key.strip() in _PLACEHOLDER_SECRET_KEYS:
+        return (
+            "DJANGO_SECRET_KEY must be set to a secret value when DEBUG is off; the repository's "
+            "placeholder would let anyone forge sessions."
+        )
+    return None
