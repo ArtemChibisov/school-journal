@@ -144,7 +144,7 @@
 | Элемент | Статус | Где |
 | --- | --- | --- |
 | Контакты родителей, два email | Готово | `pipeline.ParentContact`, импорт в UI |
-| Отправка PDF по email | Готово | `pipeline/services_parent_reports.py`, команда `send_parent_reports` |
+| Отправка PDF по email | Готово | `pipeline/parent_reports.py` (the parent-reports page); the old `send_parent_reports` command was removed |
 | Дедупликация отправок | Готово | `payload_hash` |
 | Кнопка «отправить все готовые PDF» в UI | Нет | только команда и runner |
 | Google Sheet «Неотправленные отчёты» | Нет | |

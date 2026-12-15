@@ -518,11 +518,14 @@
 - Delete: `pipeline/management/commands/send_parent_reports.py`, `pipeline/parent_reports_job_runner.py`,
   `pipeline/services_parent_reports.py` and their tests (after the check below)
 
-- [ ] confirm `run_full_pipeline` has no callers; `jobs/views.py:309` `run_full_pipeline_view` is already
+- [x] confirm `run_full_pipeline` has no callers; `jobs/views.py:309` `run_full_pipeline_view` is already
       a stub that only shows a warning and stays, so old links keep answering
-- [ ] confirm the legacy `send_parent_reports` command path is unused (it reads reports from disk and
+- [x] confirm the legacy `send_parent_reports` command path is unused (it reads reports from disk and
       sends with its own hash, bypassing Tasks 3-4); delete it, or route it through the claim if it is used
-- [ ] run tests - must pass before next task
+      Confirmed: only tests and docs referred to them. `docx_job_runner` and `services_pdf` stay, used by
+      the `generate_docx_reports` and `convert_docx_to_pdf` commands; the `send_parent_reports` label stays
+      for old runs in the history
+- [x] run tests - must pass before next task
 
 ### Task 18: Verify acceptance criteria
 - [ ] verify every finding in the review record is fixed or listed under "Deliberately left"
