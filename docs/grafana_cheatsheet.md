@@ -93,10 +93,10 @@ Only PostgreSQL:
 {compose_project="school_journal", compose_service="db"}
 ```
 
-Only proxy:
+Only the Celery worker (background jobs):
 
 ```logql
-{compose_project="school_journal", compose_service="proxy"}
+{compose_project="school_journal", compose_service="worker"}
 ```
 
 Errors:
