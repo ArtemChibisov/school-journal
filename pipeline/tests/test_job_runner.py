@@ -77,6 +77,77 @@ class BuildCriteriaJobTests(TestCase):
         self.assertEqual(saved_rows.filter(validation_status=CriterionEntry.ValidationStatus.INVALID).count(), 1)
         self.assertTrue(saved_rows.filter(criterion_text="Критерий H1", ai_verdict="failed").exists())
 
+    def _run_with(self, *, ai, event=None):
+        from django.db import connection
+
+        tmpdir = tempfile.mkdtemp()
+        workbook_path = Path(tmpdir) / "criteria.xlsx"
+        _build_workbook(workbook_path)
+        link = ClassSheetLink.objects.create(
+            class_code="4A",
+            subject_name="Math",
+            teacher_name="Teacher A",
+            google_sheet_url="https://docs.google.com/spreadsheets/d/test-id/edit#gid=0",
+            is_active=True,
+        )
+        download = {
+            "downloads_total": 1, "downloads_success": 1, "downloads_failed": 0,
+            "files": [{"link_id": link.id, "status": "success", "path": str(workbook_path), "size_bytes": 1}],
+        }
+        self.baseline_atomic = len(connection.atomic_blocks)
+        patches = [
+            patch("pipeline.job_runner.run_download_descriptors_step", return_value=download),
+            patch("pipeline.job_runner.evaluate_criterion_text_with_ai", side_effect=ai),
+        ]
+        if event is not None:
+            patches.append(patch("pipeline.job_runner.log_criterion_event", side_effect=event))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        return run_build_criteria_job(class_code="4A")
+
+    def test_a_database_error_on_one_row_keeps_the_verdicts_already_paid_for(self):
+        """Every row is an OpenAI call; one failing save must not roll the others back."""
+
+        from django.db import DatabaseError
+
+        from pipeline.audit import log_criterion_event as real_event
+
+        def ai(text, **_kwargs):
+            return {"verdict": "valid", "why": "ok", "fix": "-", "variants": [f"AI::{text}"]}
+
+        def event(entry, **kwargs):
+            if entry.criterion_text == "Критерий H1":
+                raise DatabaseError("deadlock detected")
+            return real_event(entry, **kwargs)
+
+        job = self._run_with(ai=ai, event=event)
+
+        saved = CriterionEntry.objects.filter(class_code="4A")
+        self.assertEqual(sorted(saved.values_list("criterion_text", flat=True)), ["Итоговая работа", "Критерий 2"])
+        self.assertEqual(job.status, JobRun.Status.PARTIAL)
+        self.assertEqual(job.result_json["rows_failed"], 1)
+        self.assertTrue(
+            JobLog.objects.filter(
+                job_run=job, level=JobLog.Level.ERROR, context_json__criterion_text="Критерий H1"
+            ).exists()
+        )
+
+    def test_openai_is_called_outside_any_transaction(self):
+        """A transaction held open across network calls keeps its row locks for the whole sheet."""
+
+        from django.db import connection
+
+        depths = []
+
+        def ai(text, **_kwargs):
+            depths.append(len(connection.atomic_blocks) - self.baseline_atomic)
+            return {"verdict": "valid", "why": "ok", "fix": "-", "variants": [f"AI::{text}"]}
+
+        self._run_with(ai=ai)
+
+        self.assertEqual(depths, [0, 0, 0])
+
     def test_management_command_supports_class_code(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             workbook_path = Path(tmpdir) / "criteria.xlsx"
