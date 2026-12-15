@@ -173,6 +173,9 @@ CSRF_TRUSTED_ORIGINS = [
 SECURE_SSL_REDIRECT = env_bool("DJANGO_SECURE_SSL_REDIRECT", False)
 SESSION_COOKIE_SECURE = env_bool("DJANGO_SESSION_COOKIE_SECURE", SECURE_SSL_REDIRECT)
 CSRF_COOKIE_SECURE = env_bool("DJANGO_CSRF_COOKIE_SECURE", SECURE_SSL_REDIRECT)
+# HSTS makes browsers refuse plain HTTP for this host for that long; hard to take back, so it is
+# off unless the operator sets it (start small, e.g. 3600, then a year once HTTPS is settled).
+SECURE_HSTS_SECONDS = int((os.getenv("DJANGO_SECURE_HSTS_SECONDS") or "0").strip() or 0)
 
 # Behind a TLS-terminating reverse proxy the app receives plain HTTP, so Django must be told
 # to trust the proxy headers. Enable only when a trusted proxy sets them; otherwise a client

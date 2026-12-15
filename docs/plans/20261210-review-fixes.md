@@ -431,7 +431,7 @@
       as stuck only when RUNNING for 30 minutes since its claim (`worker.claimed_at`), never while it waits
       in the queue; the sweep keeps the longer parent-send and fill-check timeouts; claim retries span
       about an hour
-- [ ] pre-existing, not done: Telegram `update_id` is not stored, so a resend after a finished recheck
+- [x] pre-existing, moved to Deliberately left: Telegram `update_id` is not stored, so a resend after a finished recheck
       or two simultaneous deliveries can run it twice (needs a model with a unique constraint)
 
 ### Task 13: Turn Google token refresh failures into "Reconnect Google"
@@ -528,10 +528,19 @@
 - [x] run tests - must pass before next task
 
 ### Task 18: Verify acceptance criteria
-- [ ] verify every finding in the review record is fixed or listed under "Deliberately left"
-- [ ] verify edge cases: empty selections, resend, test address, worker restart mid-mailing, Redis down
-- [ ] run full test suite: `python manage.py test` (SQLite and the Postgres CI job)
-- [ ] run `python manage.py check --deploy` with production-like env
+- [x] verify every finding in the review record is fixed or listed under "Deliberately left"
+      All 15 findings and 13 extra items of `full-review/01-initial` map to Tasks 0-17; the pre-existing
+      Telegram `update_id` item is listed under Deliberately left
+- [x] verify edge cases: empty selections, resend, test address, worker restart mid-mailing, Redis down
+      Tests cover the first three. On a local `docker-compose.server.yml` stack (db, redis, web, worker,
+      scheduler): a queued job ran in the worker; restarting the worker failed its run and marked the
+      in-flight letter as interrupted; with Redis stopped, queueing failed the run "queue unavailable" in
+      8 s; the scheduler failed a lost PENDING run on its next tick
+- [x] run full test suite: `python manage.py test` (SQLite and the Postgres CI job)
+- [x] run `python manage.py check --deploy` with production-like env
+      Added `DJANGO_SECURE_HSTS_SECONDS` (default 0). Left as warnings on purpose: W008 (Caddy redirects to
+      HTTPS; a Django redirect behind it would loop), W005/W021 (HSTS for subdomains and preload are hard
+      to undo and the school's subdomains are unknown)
 - [ ] re-run revmux on the changed code (`git diff 936d5d7...HEAD`, profile `final`) and fix what it finds
 
 ### Task 19: [Final] Update documentation
@@ -546,6 +555,8 @@
 - Automatic resume of an interrupted mailing: an interrupted run is FAILED, in-flight letters are marked
   for a human to check, and the admin presses send again; dedupe makes that safe.
 - A separate Celery queue for mail.
+- Storing Telegram `update_id` with a unique constraint (pre-existing): a resend after a finished
+  recheck, or two simultaneous deliveries, can run a recheck twice. Needs a model and a migration.
 
 ## Post-Completion
 *Items requiring manual intervention or external systems - no checkboxes, informational only*
