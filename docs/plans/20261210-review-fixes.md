@@ -481,10 +481,12 @@
 - Modify: `pipeline/job_runner.py` (lines 102-187)
 - Modify: `pipeline/tests/`
 
-- [ ] write failing test: a DB error on the last criterion rolls back every earlier AI verdict and event
-- [ ] call OpenAI outside the transaction and wrap only each row's upsert and log in `atomic()`
-- [ ] write tests for partial failure keeping earlier rows and for the error being reported per row
-- [ ] run tests - must pass before next task
+- [x] write failing test: a DB error on the last criterion rolls back every earlier AI verdict and event
+- [x] call OpenAI outside the transaction and wrap only each row's upsert and log in `atomic()`
+- [x] write tests for partial failure keeping earlier rows and for the error being reported per row
+      `rows_failed` in the result and a PARTIAL status; the AI review and the teacher recheck were checked:
+      they call OpenAI outside any transaction already
+- [x] run tests - must pass before next task
 
 ### Task 16: Fail closed on production configuration
 

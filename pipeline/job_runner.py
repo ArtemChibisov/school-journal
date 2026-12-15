@@ -67,6 +67,7 @@ def run_build_criteria_job(
     ai_ok = 0
     ai_failed = 0
     updated_rows = 0
+    rows_failed = 0
     total_sheets_keys: set[tuple[str, str]] = set()
     tables_failed = 0
 
@@ -99,103 +100,121 @@ def run_build_criteria_job(
                 rows = extract_raw_criteria_from_workbook(str(temp_file), class_code=link.class_code)
                 total_criteria += len(rows)
 
-                with transaction.atomic():
-                    for row in rows:
-                        total_sheets_keys.add((row["source_workbook"], row["source_sheet_name"]))
+                # One transaction per row, and OpenAI outside it: each verdict is paid for, so a
+                # failing save of one row must not roll back the others, and no transaction is
+                # held open across network calls.
+                for row in rows:
+                    total_sheets_keys.add((row["source_workbook"], row["source_sheet_name"]))
 
-                        criterion_text_ai = ""
-                        validation_status = CriterionEntry.ValidationStatus.PENDING
-                        ai_verdict = ""
-                        ai_why = ""
-                        ai_fix_suggestion = ""
-                        ai_variants_json = []
-                        needs_recheck = False
-                        last_checked_at = None
-                        normalized_name = normalize_criterion_name(row["criterion_text"])
-                        if normalized_name in active_valid_templates:
-                            criterion_text_ai = row["criterion_text"]
-                            validation_status = CriterionEntry.ValidationStatus.OVERRIDE
-                            ai_verdict = "override"
-                            ai_why = "Validated by whitelist template."
-                            last_checked_at = timezone.now()
-                            log_step(
-                                job_run=job_run,
-                                level=JobLog.Level.INFO,
-                                message="Criterion validated by whitelist",
-                                context={
-                                    "reason": "whitelist",
-                                    "class_code": row["class_code"],
-                                    "subject_name": row["subject_name"],
-                                    "module_number": row["module_number"],
-                                    "criterion_text": row["criterion_text"],
-                                },
-                            )
-                        else:
-                            try:
-                                ai_result = evaluate_criterion_text_with_ai(row["criterion_text"])
-                                ai_variants_json = ai_result.get("variants", [])
-                                criterion_text_ai = ai_variants_json[0] if ai_variants_json else ""
-                                ai_verdict = ai_result.get("verdict", "")
-                                ai_why = ai_result.get("why", "")
-                                ai_fix_suggestion = ai_result.get("fix", "")
-                                if criterion_text_ai:
-                                    ai_ok += 1
-                                    validation_status = CriterionEntry.ValidationStatus.VALID
-                                    if not ai_verdict:
-                                        ai_verdict = "valid"
-                                    last_checked_at = timezone.now()
-                                else:
-                                    validation_status = CriterionEntry.ValidationStatus.INVALID
-                                    if not ai_verdict:
-                                        ai_verdict = "invalid"
-                                    if not ai_why:
-                                        ai_why = "AI returned an empty normalization result."
-                                    if not ai_fix_suggestion:
-                                        ai_fix_suggestion = "Уточните формулировку критерия и запустите проверку повторно."
-                                    needs_recheck = True
-                                    last_checked_at = timezone.now()
-                            except CriterionNormalizationError:
-                                ai_failed += 1
+                    criterion_text_ai = ""
+                    validation_status = CriterionEntry.ValidationStatus.PENDING
+                    ai_verdict = ""
+                    ai_why = ""
+                    ai_fix_suggestion = ""
+                    ai_variants_json = []
+                    needs_recheck = False
+                    last_checked_at = None
+                    normalized_name = normalize_criterion_name(row["criterion_text"])
+                    if normalized_name in active_valid_templates:
+                        criterion_text_ai = row["criterion_text"]
+                        validation_status = CriterionEntry.ValidationStatus.OVERRIDE
+                        ai_verdict = "override"
+                        ai_why = "Validated by whitelist template."
+                        last_checked_at = timezone.now()
+                        log_step(
+                            job_run=job_run,
+                            level=JobLog.Level.INFO,
+                            message="Criterion validated by whitelist",
+                            context={
+                                "reason": "whitelist",
+                                "class_code": row["class_code"],
+                                "subject_name": row["subject_name"],
+                                "module_number": row["module_number"],
+                                "criterion_text": row["criterion_text"],
+                            },
+                        )
+                    else:
+                        try:
+                            ai_result = evaluate_criterion_text_with_ai(row["criterion_text"])
+                            ai_variants_json = ai_result.get("variants", [])
+                            criterion_text_ai = ai_variants_json[0] if ai_variants_json else ""
+                            ai_verdict = ai_result.get("verdict", "")
+                            ai_why = ai_result.get("why", "")
+                            ai_fix_suggestion = ai_result.get("fix", "")
+                            if criterion_text_ai:
+                                ai_ok += 1
+                                validation_status = CriterionEntry.ValidationStatus.VALID
+                                if not ai_verdict:
+                                    ai_verdict = "valid"
+                                last_checked_at = timezone.now()
+                            else:
                                 validation_status = CriterionEntry.ValidationStatus.INVALID
-                                ai_verdict = "failed"
-                                ai_why = "AI response format is invalid or request failed."
-                                ai_fix_suggestion = "Проверьте критерий вручную и запустите recheck."
+                                if not ai_verdict:
+                                    ai_verdict = "invalid"
+                                if not ai_why:
+                                    ai_why = "AI returned an empty normalization result."
+                                if not ai_fix_suggestion:
+                                    ai_fix_suggestion = "Уточните формулировку критерия и запустите проверку повторно."
                                 needs_recheck = True
                                 last_checked_at = timezone.now()
+                        except CriterionNormalizationError:
+                            ai_failed += 1
+                            validation_status = CriterionEntry.ValidationStatus.INVALID
+                            ai_verdict = "failed"
+                            ai_why = "AI response format is invalid or request failed."
+                            ai_fix_suggestion = "Проверьте критерий вручную и запустите recheck."
+                            needs_recheck = True
+                            last_checked_at = timezone.now()
 
-                        entry, _created = CriterionEntry.objects.update_or_create(
-                            class_code=row["class_code"],
-                            subject_name=row["subject_name"],
-                            module_number=row["module_number"],
-                            criterion_text=row["criterion_text"],
-                            defaults={
-                                "teacher_name": row["teacher_name"],
-                                "criterion_text_ai": criterion_text_ai,
-                                "validation_status": validation_status,
-                                "ai_verdict": ai_verdict,
-                                "ai_why": ai_why,
-                                "ai_fix_suggestion": ai_fix_suggestion,
-                                "ai_variants_json": ai_variants_json,
-                                "needs_recheck": needs_recheck,
-                                "last_checked_at": last_checked_at,
-                                "source_sheet_name": row["source_sheet_name"],
-                                "source_workbook": row["source_workbook"],
+                    try:
+                        with transaction.atomic():
+                            entry, _created = CriterionEntry.objects.update_or_create(
+                                class_code=row["class_code"],
+                                subject_name=row["subject_name"],
+                                module_number=row["module_number"],
+                                criterion_text=row["criterion_text"],
+                                defaults={
+                                    "teacher_name": row["teacher_name"],
+                                    "criterion_text_ai": criterion_text_ai,
+                                    "validation_status": validation_status,
+                                    "ai_verdict": ai_verdict,
+                                    "ai_why": ai_why,
+                                    "ai_fix_suggestion": ai_fix_suggestion,
+                                    "ai_variants_json": ai_variants_json,
+                                    "needs_recheck": needs_recheck,
+                                    "last_checked_at": last_checked_at,
+                                    "source_sheet_name": row["source_sheet_name"],
+                                    "source_workbook": row["source_workbook"],
+                                },
+                            )
+                            log_criterion_event(
+                                entry,
+                                event_type="ai_verdict",
+                                actor_name="AI Validator",
+                                actor_role="system",
+                                reason=ai_why,
+                                payload={
+                                    "ai_verdict": ai_verdict,
+                                    "validation_status": validation_status,
+                                    "needs_recheck": needs_recheck,
+                                    "job_run_id": str(job_run.id),
+                                },
+                            )
+                    except Exception as exc:  # noqa: BLE001 - one row's failure is that row's
+                        rows_failed += 1
+                        log_step(
+                            job_run=job_run,
+                            level=JobLog.Level.ERROR,
+                            message=f"Criterion could not be saved: {exc}",
+                            context={
+                                "class_code": row["class_code"],
+                                "subject_name": row["subject_name"],
+                                "module_number": row["module_number"],
+                                "criterion_text": row["criterion_text"],
                             },
                         )
-                        log_criterion_event(
-                            entry,
-                            event_type="ai_verdict",
-                            actor_name="AI Validator",
-                            actor_role="system",
-                            reason=ai_why,
-                            payload={
-                                "ai_verdict": ai_verdict,
-                                "validation_status": validation_status,
-                                "needs_recheck": needs_recheck,
-                                "job_run_id": str(job_run.id),
-                            },
-                        )
-                        updated_rows += 1
+                        continue
+                    updated_rows += 1
 
                 log_step(
                     job_run=job_run,
@@ -239,7 +258,7 @@ def run_build_criteria_job(
 
         if not links or (total_criteria == 0 and tables_failed > 0):
             final_status = JobRun.Status.FAILED
-        elif tables_failed > 0 or ai_failed > 0:
+        elif tables_failed > 0 or ai_failed > 0 or rows_failed > 0:
             final_status = JobRun.Status.PARTIAL
         else:
             final_status = JobRun.Status.SUCCESS
@@ -249,6 +268,7 @@ def run_build_criteria_job(
             "links_total": len(links),
             "links_failed": tables_failed,
             "rows_upserted": updated_rows,
+            "rows_failed": rows_failed,
             "downloads": download_result,
         }
         job_run.status = final_status
