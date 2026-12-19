@@ -64,6 +64,9 @@ a deploy does something unexpected.
 - Telegram webhook: accepts only requests carrying the secret registered with Telegram (compared
   in constant time, refused when unset); a chat binds to a teacher only through a personal invite
   link, never by a typed name.
+- Telegram redelivers an update when the webhook is slow or restarting; each `update_id` is
+  recorded in the same transaction as its handling, so a redelivery is handled once and an
+  update whose handling failed is not lost.
 - Google: one credential path for every call; a revoked refresh token becomes "reconnect Google"
   instead of a stack trace; the token file is replaced atomically because three processes share it.
 - A journal copy whose setup failed halfway is moved to Drive's trash and recreated, rather than
