@@ -80,6 +80,20 @@ The stack starts:
 The `web` service waits for a healthy PostgreSQL service before starting.
 The `scheduler` service uses the same image and credentials volume as `web`, but runs only `python manage.py run_descriptor_criteria_scheduler`. Startup migrations and static collection run in `web`; `scheduler` waits for healthy `web` and has `DJANGO_RUN_STARTUP_TASKS=0` to avoid concurrent migration attempts during deploy.
 
+### Background jobs and deploys
+
+All long jobs run in `worker` through `redis` (see `docs/adr/ADR-002-background-jobs-on-celery.md`).
+`worker` has `stop_grace_period: 2m`, so the letter in flight can finish, but a mailing in progress is
+interrupted by a deploy: its run is failed as `Interrupted` and the letters that were being sent are
+listed on the parent-reports page. Deploy when no mailing is running, then send again; letters already
+sent are skipped.
+
+After the first deploy with Telegram enabled, register the webhook:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.server.yml exec web python manage.py set_telegram_webhook
+```
+
 ## Check Containers And Logs
 
 ```bash

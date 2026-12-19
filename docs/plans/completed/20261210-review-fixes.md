@@ -548,12 +548,12 @@
       page no longer says "all grades readable" when some classes could not be checked
 
 ### Task 19: [Final] Update documentation
-- [ ] update README.md: Redis/worker services, new env variables, webhook registration command, eager
+- [x] update README.md: Redis/worker services, new env variables, webhook registration command, eager
       mode for local development
-- [ ] update `docs/deployment_guide.md` and `docs/technical_overview.md` for the job queue and the
+- [x] update `docs/deployment_guide.md` and `docs/technical_overview.md` for the job queue and the
       "a merge during a mailing interrupts it" rule
-- [ ] add an ADR for moving background jobs to Celery (`docs/adr/ADR-002-...`)
-- [ ] move this plan to `docs/plans/completed/`
+- [x] add an ADR for moving background jobs to Celery (`docs/adr/ADR-002-...`)
+- [x] move this plan to `docs/plans/completed/`
 
 ## Deliberately left
 - Automatic resume of an interrupted mailing: an interrupted run is FAILED, in-flight letters are marked

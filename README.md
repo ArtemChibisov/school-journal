@@ -86,3 +86,28 @@ curl -sS http://127.0.0.1:8000/healthz
 
 docker compose exec web python manage.py build_criteria_table --all-active
 ```
+
+### Background jobs (Celery + Redis)
+
+Every long job (checks, reports, the parent mailing, AI review, imports) is a `JobRun` queued to
+Celery and run by the `worker` service; the web request only creates the run and redirects to it.
+See `docs/adr/ADR-002-background-jobs-on-celery.md`.
+
+- **Local development**: leave `CELERY_BROKER_URL` empty with `DJANGO_DEBUG=True` and jobs run
+  eagerly, inside the request; no Redis needed. The single-container `docker-compose.yml` does the same.
+- **Server**: `docker-compose.server.yml` runs `redis`, `worker` and `scheduler` next to `web`.
+  The scheduler queues the timed fill check and fails queued runs nothing will finish
+  (`JOB_STALE_AFTER_MINUTES`). A worker that restarts fails the runs it had taken; letters that
+  were in flight are listed on the parent-reports page as "may or may not have gone".
+- **A deploy during a mailing interrupts it.** Merge or redeploy when no mailing is running.
+
+### Telegram webhook
+
+Set `TELEGRAM_WEBHOOK_SECRET` and `TELEGRAM_WEBHOOK_URL`, deploy, then register the webhook with
+its secret:
+
+```bash
+docker compose -f docker-compose.server.yml exec web python manage.py set_telegram_webhook
+```
+
+Updates without the secret header get 403. Teachers bind their chat only through the invite link.
