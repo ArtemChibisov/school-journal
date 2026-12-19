@@ -5,6 +5,7 @@ from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 
 from jobs.tasks import fail_stale_runs
+from notifications.updates import prune_telegram_updates
 from validation.descriptor_criteria_scheduler import SCHEDULER_POLL_SECONDS, run_due_descriptor_criteria_schedule
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,10 @@ class Command(BaseCommand):
                 fail_stale_runs()
             except Exception:  # noqa: BLE001
                 logger.exception("Stale run sweep failed")
+            try:
+                prune_telegram_updates()
+            except Exception:  # noqa: BLE001
+                logger.exception("Telegram update id prune failed")
             try:
                 run_due_descriptor_criteria_schedule()
             except Exception:  # noqa: BLE001

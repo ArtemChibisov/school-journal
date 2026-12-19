@@ -322,7 +322,11 @@ DOCX в PDF не попадёт; и лишние DOCX, оставшиеся от
 The webhook accepts only calls carrying `TELEGRAM_WEBHOOK_SECRET` in the
 `X-Telegram-Bot-Api-Secret-Token` header (registered with `manage.py set_telegram_webhook`); a chat
 binds to a teacher only through the invite token, never by a typed name. A teacher's "done" reply
-queues the recheck and the webhook answers at once; the worker sends the result.
+queues the recheck and the webhook answers at once; the worker sends the result. Telegram
+delivers at least once, so each `update_id` is stored with a unique constraint in the same
+transaction as its handling (`TelegramUpdate`): a redelivery is acknowledged and dropped, and an
+update whose handling failed is handled when Telegram retries it. The scheduler prunes ids older
+than a week.
 
 **Регистрация.** Система не знает ника преподавателя и не нуждается в нём — нужен `chat_id`, а
 его Telegram сообщает сам, когда человек нажимает Start. Экран «Приглашения в Telegram» выдаёт

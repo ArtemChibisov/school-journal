@@ -559,8 +559,8 @@
 - Automatic resume of an interrupted mailing: an interrupted run is FAILED, in-flight letters are marked
   for a human to check, and the admin presses send again; dedupe makes that safe.
 - A separate Celery queue for mail.
-- Storing Telegram `update_id` with a unique constraint (pre-existing): a resend after a finished
-  recheck, or two simultaneous deliveries, can run a recheck twice. Needs a model and a migration.
+- ~~Storing Telegram `update_id` with a unique constraint (pre-existing)~~: done after the plan
+  closed, in `fix/telegram-update-dedup` (`TelegramUpdate` model, pruned by the scheduler).
 
 ## Post-Completion
 *Items requiring manual intervention or external systems - no checkboxes, informational only*

@@ -3,6 +3,7 @@ import hmac
 import json
 import re
 from django.conf import settings
+from django.db import IntegrityError, transaction
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.http import HttpRequest, HttpResponse, JsonResponse
@@ -25,7 +26,7 @@ from jobs.services import log_step
 
 from pipeline.audit import log_criterion_event
 from pipeline.models import CriterionEntry
-from .models import TeacherConfirmation, TeacherContact
+from .models import TeacherConfirmation, TeacherContact, TelegramUpdate
 from .invites import bot_username, build_invites
 from .recheck import enqueue_teacher_recheck_job
 from .reminder_mutes import current_module, muted_teacher_ids, resolve_teacher, set_muted
@@ -240,6 +241,22 @@ def telegram_webhook(request: HttpRequest) -> JsonResponse:
     except json.JSONDecodeError:
         return JsonResponse({"ok": False, "error": "invalid json"}, status=400)
 
+    update_id = payload.get("update_id")
+    if not isinstance(update_id, int):
+        return _handle_update(payload)
+    # The id is recorded in the same transaction as the handling: a redelivery of an update that
+    # was handled is acknowledged and dropped, and one whose handling failed rolls the id back
+    # with everything else, so Telegram's retry is handled.
+    with transaction.atomic():
+        try:
+            with transaction.atomic():
+                TelegramUpdate.objects.create(update_id=update_id)
+        except IntegrityError:
+            return JsonResponse({"ok": True, "status": "duplicate"})
+        return _handle_update(payload)
+
+
+def _handle_update(payload: dict) -> JsonResponse:
     message = payload.get("message") or {}
     text = (message.get("text") or "").strip()
     chat = message.get("chat") or {}
