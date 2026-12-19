@@ -129,3 +129,21 @@ class ReminderMute(models.Model):
 
     def __str__(self) -> str:
         return f"{self.teacher} muted for {self.module}"
+
+
+class TelegramUpdate(models.Model):
+    """An update_id Telegram has already delivered to the webhook.
+
+    Telegram delivers at least once: when the webhook is slow or a deploy restarts it, the same
+    update arrives again. The unique update_id lets the webhook acknowledge a redelivery without
+    handling it twice (a second recheck, a second OpenAI call, a second reply to the teacher).
+    The row is written in the same transaction as the handling, so an update whose handling
+    failed is not recorded and its redelivery is handled. Rows older than Telegram's retry window
+    are pruned by notifications.updates.prune_telegram_updates.
+    """
+
+    update_id = models.BigIntegerField(unique=True)
+    received_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    def __str__(self) -> str:
+        return str(self.update_id)
