@@ -242,11 +242,24 @@ refresh-токены через 7 дней, и система молча пер�
 | `prepare_student_review_reports` | Сборка DOCX по одному классу |
 | `descriptor_fill_reminders` | Напоминания преподавателям |
 | `google_access_preflight` | Проверка доступа ко всем ссылкам года |
-| `run_full_pipeline` | Полный проход: дескрипторы → критерии → DOCX → PDF → родителям |
+| `parent_reports_check` / `parent_reports_send` | Проверка и рассылка отчётов родителям |
+| `teacher_criteria_recheck` | Повторная AI-проверка после «готово» от преподавателя |
 
 Правило отчётов: **одна плохая строка не блокирует остальные**. Класс с ошибкой пропускается по
 имени, с причиной, остальные обрабатываются. Импортировать половину класса хуже, чем пропустить
 его целиком: генерация потом отработает на классе, который выглядит полным.
+
+### Queue
+
+Long jobs no longer run in threads of the web process. `queue_job` publishes a `PENDING` run to
+Celery after the transaction commits; the `worker` service's `jobs.run_job` claims it under a row
+lock (`PENDING` -> `RUNNING`, with a worker marker), calls the adapter registered for its
+`job_type` in `jobs/tasks.py`, and fails the run on an exception. A redelivered message finds the run
+already taken and does nothing, so no job runs twice. Runs nothing will finish are failed: by the
+worker when it restarts (its own runs), and by the scheduler for any queued run active longer than
+`JOB_STALE_AFTER_MINUTES`. Parent letters are claimed one by one before SMTP (a `PENDING`
+`NotificationEvent` under a partial unique index), so a restarted or duplicate send never writes to a
+family twice. Decision and trade-offs: `docs/adr/ADR-002-background-jobs-on-celery.md`.
 
 ## 7. Сборка отчётов
 
@@ -305,6 +318,11 @@ DOCX в PDF не попадёт; и лишние DOCX, оставшиеся от
 ## 8. Telegram
 
 Бот решает две задачи: регистрация преподавателей и напоминания.
+
+The webhook accepts only calls carrying `TELEGRAM_WEBHOOK_SECRET` in the
+`X-Telegram-Bot-Api-Secret-Token` header (registered with `manage.py set_telegram_webhook`); a chat
+binds to a teacher only through the invite token, never by a typed name. A teacher's "done" reply
+queues the recheck and the webhook answers at once; the worker sends the result.
 
 **Регистрация.** Система не знает ника преподавателя и не нуждается в нём — нужен `chat_id`, а
 его Telegram сообщает сам, когда человек нажимает Start. Экран «Приглашения в Telegram» выдаёт
@@ -374,7 +392,8 @@ DOCX в PDF не попадёт; и лишние DOCX, оставшиеся от
 
 ## 11. Развёртывание
 
-Отправка в `main` автоматически обновляет боевой сервер — отдельной команды деплоя нет.
+The `Deploy` workflow is disabled while the project has no server; when enabled, a push to `main`
+deploys `docker-compose.server.yml`. A deploy during a parent mailing interrupts it (see section 6).
 
 ```
 GitHub Actions → ssh → git pull → docker compose up -d --build → health check
@@ -386,7 +405,8 @@ GitHub Actions → ssh → git pull → docker compose up -d --build → health 
 Приложение слушает `127.0.0.1:8090`, наружу пускает системный Caddy. На том же сервере работают
 Moodle, Nextcloud и другие сервисы школы — порты 80 и 443 занимать нельзя.
 
-Автопроверка заполненности идёт по расписанию в отдельном контейнере `scheduler`.
+Автопроверка заполненности идёт по расписанию в отдельном контейнере `scheduler`, который ставит её
+в очередь; выполняет `worker` через `redis`.
 
 ## 12. Что намеренно не сделано
 
